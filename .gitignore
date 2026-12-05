@@ -1,0 +1,28 @@
+# --- Local-only planning notes (never public) ---
+PLAN.md
+IDEAS.md
+notes/
+
+# --- Secrets ---
+.env
+.env.*
+*.pem
+*.key
+
+# --- Build output ---
+/ci-doctor
+/bin/
+/dist/
+*.exe
+*.test
+*.out
+coverage.*
+
+# --- Debug: real CI logs downloaded while testing (may contain private data) ---
+/debug/
+*.zip
+
+# --- Editor / OS ---
+.vscode/
+.idea/
+.DS_Store
