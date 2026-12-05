@@ -1,0 +1,137 @@
+# ci-doctor — Design
+
+## What it is
+
+`ci-doctor` is a command-line tool that tells you **when** your GitHub Actions CI got
+slower, **where** the time went, and **why**.
+
+It runs locally, reads your CI history through the GitHub API, and prints a report.
+No server, no account, no data leaves your machine except calls to GitHub and
+(optionally) a public container registry.
+
+## The problem
+
+CI tends to get slower over time, and the cause is often invisible in the code:
+
+- a cache that silently stopped hitting,
+- a base image that changed upstream under the same tag,
+- jobs waiting longer for a runner,
+- a runner image update.
+
+Finding the cause by hand means scrolling through dozens of runs, comparing step
+timings side by side, and reading thousands of log lines. `ci-doctor` automates
+that investigation.
+
+### Origin
+
+A backend pipeline went from ~11 to ~27 minutes with no relevant code change. The
+Dockerfile used a floating tag (`FROM rust:1-bookworm`). Upstream published a new
+image under that tag, the base layer changed, and every layer after it lost the
+Docker build cache — including a ~10 minute `cargo install` step. The fix was to
+pin the base image by digest (`@sha256:...`) and let Dependabot update the pin.
+`ci-doctor` exists so that investigation takes one command instead of an afternoon.
+
+## Usage
+
+```sh
+cd my-project
+ci-doctor
+```
+
+Everything is auto-detected where possible:
+
+| Input    | Source                                                                 |
+|----------|------------------------------------------------------------------------|
+| Token    | `GITHUB_TOKEN`, then `GH_TOKEN`, then `gh auth token`                  |
+| Repo     | `git remote get-url origin` of the current directory                   |
+| Workflow | the only workflow in the repo, or a list to pick from                  |
+
+Flags override detection: `--repo owner/name`, `--workflow ci.yml`, `--branch`,
+`--runs`, `--json`.
+
+## How it works
+
+Analysis is a chain of four questions. Each answer narrows the next.
+
+```
+WHEN   did it get slow?         → regression detection over run history
+WHERE  did the time go?         → job and step duration diff (fast vs slow run)
+WHAT   changed?                 → detectors inspect API data and logs
+WHY    / how to fix?            → each detector explains its finding
+```
+
+### Layer 1 — universal analysis
+
+Works for any workflow, any language, using only the GitHub API.
+
+1. Fetch the last N (default 30) **successful** runs of the workflow on the
+   default branch. Failed and cancelled runs stop early, so their durations are
+   not comparable.
+2. **Regression detection.** A run is the regression point when:
+   - its duration is more than **1.3×** the median of the previous 5 runs, **and**
+   - it is at least **2 minutes** slower than that median, **and**
+   - the **next 2 runs stay slow** (to ignore one-off noise).
+3. **Step diff.** Compare every job and step between the last fast run and the
+   first slow run, sorted by time added.
+
+### Layer 2 — detectors
+
+Each detector looks for one known cause and reports a finding or stays silent.
+All detectors implement one interface, so adding a cause means adding a file.
+
+| # | Detector         | Signal                                                       | Source      |
+|---|------------------|--------------------------------------------------------------|-------------|
+| 1 | Queue time       | job `created_at` → `started_at` grew                         | API         |
+| 2 | Reruns           | `run_attempt` > 1                                            | API         |
+| 3 | Dependency cache | `actions/cache` / `setup-*` cache hit → miss                 | Logs        |
+| 4 | Runner image     | runner image version differs between fast and slow run       | Logs        |
+| 5 | Docker cache     | build layers lost `CACHED`; base image digest changed; `FROM` not pinned → suggest `@sha256` digest | Logs, Dockerfile, registry |
+
+If no detector explains a slowdown, the report says so and links both runs.
+It never guesses.
+
+## Non-goals (v1)
+
+- CI systems other than GitHub Actions
+- Automatic fixes or opening pull requests
+- AI/LLM inside the tool — analysis is deterministic and rule-based
+- A web UI, server, or stored history
+- Detectors beyond the five above
+
+## Security and privacy
+
+- **Read-only.** The tool never writes to GitHub.
+- **Token handling.** Read from the environment only. Sent only to
+  `api.github.com`. Never printed, logged, or written to disk. A fine-grained
+  token with read-only `Actions` and `Contents` permissions is sufficient.
+- **Logs.** Processed in memory. Reports quote only short, specific lines,
+  never whole logs, since CI logs can contain unmasked secrets.
+- **Untrusted input.** Log archives are read in memory with size limits and never
+  extracted to disk. Go's `regexp` (RE2) runs in linear time, so log parsing is
+  not vulnerable to regex backtracking attacks.
+
+## Architecture
+
+```
+main.go               entry point
+cmd/                  CLI (cobra): flags, auto-detection, wiring
+github/               GitHub API client: runs, jobs, steps, logs, files
+analyze/              regression detection, step diff
+detectors/            Detector interface + one file per detector
+registry/             container image digest lookup
+report/               text and JSON output
+testdata/             synthetic fixtures (no real CI data)
+```
+
+Flow:
+
+```
+cmd → github client → analyze (regression, step diff) → detectors → report
+```
+
+Dependencies are kept minimal: the Go standard library plus `cobra` for the CLI.
+
+## Later (after v1)
+
+- A GitHub Action that posts the report as a pull request comment.
+- An MCP server so AI coding assistants can call `ci-doctor` as a tool.
