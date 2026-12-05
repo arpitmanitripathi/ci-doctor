@@ -4,14 +4,26 @@ package github
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"time"
 )
 
-const defaultBaseURL = "https://api.github.com"
+const (
+	defaultBaseURL = "https://api.github.com"
+	maxPerPage     = 100 // GitHub's limit for one page
+)
+
+// Errors callers can check with errors.Is.
+var (
+	ErrNotFound     = errors.New("not found")
+	ErrUnauthorized = errors.New("unauthorized")
+	ErrRateLimited  = errors.New("rate limit exceeded")
+)
 
 // Client calls the GitHub API with a token.
 type Client struct {
@@ -51,23 +63,74 @@ func (r WorkflowRun) Duration() time.Duration {
 	return r.UpdatedAt.Sub(r.RunStartedAt)
 }
 
+// DefaultBranch returns the repository's default branch (e.g. "main" or "trunk").
+func (c *Client) DefaultBranch(ctx context.Context, repo string) (string, error) {
+	var body struct {
+		DefaultBranch string `json:"default_branch"`
+	}
+	if err := c.get(ctx, "/repos/"+repo, &body); err != nil {
+		if errors.Is(err, ErrNotFound) {
+			return "", fmt.Errorf("repository %s not found, or your token cannot see it: %w", repo, err)
+		}
+		return "", fmt.Errorf("get repository %s: %w", repo, err)
+	}
+	return body.DefaultBranch, nil
+}
+
+// ListRunsOptions filters which runs ListRuns returns.
+type ListRunsOptions struct {
+	Branch string // only runs on this branch; empty means all branches
+	Status string // e.g. "success"; empty means any
+	Limit  int    // maximum number of runs to return
+}
+
 // listRunsResponse matches the top level of the API response.
 type listRunsResponse struct {
 	TotalCount   int           `json:"total_count"`
 	WorkflowRuns []WorkflowRun `json:"workflow_runs"`
 }
 
-// ListRuns returns the most recent runs of a workflow, newest first.
+// ListRuns returns the most recent runs of a workflow, newest first,
+// fetching as many pages as needed to reach opts.Limit.
 // repo is "owner/name"; workflow is the file name, e.g. "ci.yml".
-func (c *Client) ListRuns(ctx context.Context, repo, workflow string, limit int) ([]WorkflowRun, error) {
-	path := fmt.Sprintf("/repos/%s/actions/workflows/%s/runs?per_page=%d",
-		repo, url.PathEscape(workflow), limit)
+func (c *Client) ListRuns(ctx context.Context, repo, workflow string, opts ListRunsOptions) ([]WorkflowRun, error) {
+	// per_page must stay the same on every page, or page offsets shift.
+	perPage := min(opts.Limit, maxPerPage)
 
-	var body listRunsResponse
-	if err := c.get(ctx, path, &body); err != nil {
-		return nil, fmt.Errorf("list runs of %s in %s: %w", workflow, repo, err)
+	var all []WorkflowRun
+	for page := 1; len(all) < opts.Limit; page++ {
+		q := url.Values{}
+		q.Set("per_page", strconv.Itoa(perPage))
+		q.Set("page", strconv.Itoa(page))
+		if opts.Branch != "" {
+			q.Set("branch", opts.Branch)
+		}
+		if opts.Status != "" {
+			q.Set("status", opts.Status)
+		}
+		path := fmt.Sprintf("/repos/%s/actions/workflows/%s/runs?%s",
+			repo, url.PathEscape(workflow), q.Encode())
+
+		var body listRunsResponse
+		if err := c.get(ctx, path, &body); err != nil {
+			if errors.Is(err, ErrNotFound) {
+				return nil, fmt.Errorf("workflow %q not found in %s (check the file name): %w", workflow, repo, err)
+			}
+			return nil, fmt.Errorf("list runs of %s in %s: %w", workflow, repo, err)
+		}
+
+		all = append(all, body.WorkflowRuns...)
+
+		// A short page means there is nothing more to fetch.
+		if len(body.WorkflowRuns) < perPage {
+			break
+		}
 	}
-	return body.WorkflowRuns, nil
+
+	if len(all) > opts.Limit {
+		all = all[:opts.Limit]
+	}
+	return all, nil
 }
 
 // get sends a GET request to path and decodes the JSON response into out.
@@ -89,11 +152,37 @@ func (c *Client) get(ctx context.Context, path string, out any) error {
 	}
 	defer resp.Body.Close()
 
-	if resp.StatusCode != http.StatusOK {
+	switch {
+	case resp.StatusCode == http.StatusOK:
+		return json.NewDecoder(resp.Body).Decode(out)
+
+	case resp.StatusCode == http.StatusUnauthorized:
+		return fmt.Errorf("%w: the GitHub token is invalid or expired", ErrUnauthorized)
+
+	case isRateLimited(resp):
+		return fmt.Errorf("%w: try again after %s", ErrRateLimited, rateLimitReset(resp))
+
+	case resp.StatusCode == http.StatusNotFound:
+		return ErrNotFound
+
+	default:
 		// Read a little of the body for the error message; never the whole thing.
 		snippet, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
 		return fmt.Errorf("GitHub returned %s: %s", resp.Status, snippet)
 	}
+}
 
-	return json.NewDecoder(resp.Body).Decode(out)
+// isRateLimited reports whether GitHub refused the request because the hourly quota is used up.
+func isRateLimited(resp *http.Response) bool {
+	limited := resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusTooManyRequests
+	return limited && resp.Header.Get("X-RateLimit-Remaining") == "0"
+}
+
+// rateLimitReset returns when the quota refills, as local clock time.
+func rateLimitReset(resp *http.Response) string {
+	secs, err := strconv.ParseInt(resp.Header.Get("X-RateLimit-Reset"), 10, 64)
+	if err != nil {
+		return "a while"
+	}
+	return time.Unix(secs, 0).Local().Format("15:04")
 }
