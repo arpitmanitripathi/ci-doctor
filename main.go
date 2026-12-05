@@ -1,7 +1,7 @@
 package main
 
-import "fmt"
+import "github.com/arpitmanitripathi/ci-doctor/cmd"
 
 func main() {
-	fmt.Println("ci-doctor: hello")
+	cmd.Execute()
 }
