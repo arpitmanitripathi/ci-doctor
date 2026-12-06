@@ -80,18 +80,81 @@ func TestListRunsSendsCorrectRequestAndDecodesResponse(t *testing.T) {
 	if first.ID != 9000000042 || first.RunNumber != 42 || first.Conclusion != "success" || first.Event != "push" {
 		t.Errorf("first run decoded wrong: %+v", first)
 	}
-	if got, want := first.Duration(), 11*time.Minute; got != want {
-		t.Errorf("first run duration = %v, want %v", got, want)
+	if want := time.Date(2026, 11, 20, 10, 0, 5, 0, time.UTC); !first.RunStartedAt.Equal(want) {
+		t.Errorf("run_started_at = %v, want %v", first.RunStartedAt, want)
+	}
+	if runs[1].RunAttempt != 2 {
+		t.Errorf("second run attempt = %d, want 2", runs[1].RunAttempt)
+	}
+}
+
+func TestListJobsDecodesJobsAndSteps(t *testing.T) {
+	fixture, err := os.ReadFile("testdata/jobs_page.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	paths := make(chan string, 1)
+	c := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		paths <- r.URL.Path
+		w.Write(fixture)
+	})
+
+	jobs, err := c.ListJobs(context.Background(), "acme/app", 9000000042)
+	if err != nil {
+		t.Fatalf("ListJobs returned error: %v", err)
+	}
+	if got, want := <-paths, "/repos/acme/app/actions/runs/9000000042/jobs"; got != want {
+		t.Errorf("path = %q, want %q", got, want)
+	}
+	if len(jobs) != 3 {
+		t.Fatalf("got %d jobs, want 3", len(jobs))
 	}
 
-	// A re-run: created 09:00, started 09:30, finished 09:57.
-	// Duration must count from the start, not from creation.
-	second := runs[1]
-	if second.RunAttempt != 2 {
-		t.Errorf("second run attempt = %d, want 2", second.RunAttempt)
+	build := jobs[0]
+	if build.Name != "build" || len(build.Steps) != 3 {
+		t.Fatalf("build job decoded wrong: %+v", build)
 	}
-	if got, want := second.Duration(), 27*time.Minute; got != want {
-		t.Errorf("re-run duration = %v, want %v (must use run_started_at, not created_at)", got, want)
+	if got, want := build.Duration(), 18*time.Minute; got != want {
+		t.Errorf("build job duration = %v, want %v", got, want)
+	}
+	if got, want := build.Steps[1].Name, "Build image"; got != want {
+		t.Errorf("step 2 name = %q, want %q", got, want)
+	}
+	if got, want := build.Steps[1].Duration(), 16*time.Minute; got != want {
+		t.Errorf("Build image step duration = %v, want %v", got, want)
+	}
+
+	// The run lasts from the first job start (10:00) to the last job end (10:20).
+	// The skipped job must not count.
+	run := WorkflowRun{Jobs: jobs}
+	if got, want := run.Duration(), 20*time.Minute; got != want {
+		t.Errorf("run duration = %v, want %v", got, want)
+	}
+}
+
+// Real bug found on a public repository: GitHub updated old runs months later,
+// so updated_at - run_started_at produced durations like "5963h".
+func TestRunDurationIgnoresUpdatedAt(t *testing.T) {
+	start := time.Date(2026, 5, 23, 15, 42, 0, 0, time.UTC)
+	run := WorkflowRun{
+		RunStartedAt: start,
+		UpdatedAt:    start.Add(6 * 30 * 24 * time.Hour), // touched six months later
+		Jobs: []Job{
+			{Conclusion: "success", StartedAt: start, CompletedAt: start.Add(8 * time.Minute)},
+		},
+	}
+	if got, want := run.Duration(), 8*time.Minute; got != want {
+		t.Errorf("duration = %v, want %v", got, want)
+	}
+}
+
+func TestRunDurationWithoutJobsIsZero(t *testing.T) {
+	if d := (WorkflowRun{}).Duration(); d != 0 {
+		t.Errorf("duration = %v, want 0", d)
+	}
+	allSkipped := WorkflowRun{Jobs: []Job{{Conclusion: "skipped"}}}
+	if d := allSkipped.Duration(); d != 0 {
+		t.Errorf("duration with only skipped jobs = %v, want 0", d)
 	}
 }
 

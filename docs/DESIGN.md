@@ -67,12 +67,25 @@ Works for any workflow, any language, using only the GitHub API.
 1. Fetch the last N (default 30) **successful** runs of the workflow on the
    default branch. Failed and cancelled runs stop early, so their durations are
    not comparable.
-2. **Regression detection.** A run is the regression point when:
+2. **Measure each run** from its jobs: first job start → last job finish,
+   ignoring skipped jobs. The run's own `updated_at` is not used: GitHub can
+   update old runs months later. Re-runs (`run_attempt` > 1) are left out of
+   timing analysis, because "re-run failed jobs" keeps the jobs of the first
+   attempt, so the span covers both attempts.
+3. **Regression detection.** A run is the regression point when:
    - its duration is more than **1.3×** the median of the previous 5 runs, **and**
    - it is at least **2 minutes** slower than that median, **and**
-   - the **next 2 runs stay slow** (to ignore one-off noise).
-3. **Step diff.** Compare every job and step between the last fast run and the
+   - the **next 2 runs stay slow** (to ignore one-off spikes), **and**
+   - CI is **still slow**: the median of the 3 newest runs is slow by the same
+     rules. A slowdown that has already recovered is not reported, and on noisy
+     CI a few slow runs in a row by chance do not count.
+
+   If CI got slower more than once, the most recent jump is reported.
+4. **Step diff.** Compare every job and step between the last fast run and the
    first slow run, sorted by time added.
+
+Known limitation: a slowdown in the newest 1–2 runs cannot be confirmed yet, so
+it is not reported until more runs exist.
 
 ### Layer 2 — detectors
 

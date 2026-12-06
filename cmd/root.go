@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/arpitmanitripathi/ci-doctor/analyze"
 	"github.com/arpitmanitripathi/ci-doctor/github"
 	"github.com/spf13/cobra"
 )
@@ -93,16 +94,58 @@ func run(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
+	// Run durations come from job timings (see WorkflowRun.Duration).
+	// Progress goes to stderr so it never mixes with the report on stdout.
+	fmt.Fprintf(os.Stderr, "Fetching job timings for %d runs...\n", len(runs))
+	for i := range runs {
+		jobs, err := client.ListJobs(ctx, repoFlag, runs[i].ID)
+		if err != nil {
+			if fatal(ctx, err) {
+				return err
+			}
+			// One broken run should not stop the whole analysis. Without jobs,
+			// its duration is 0 and analysis leaves it out.
+			fmt.Fprintf(os.Stderr, "warning: skipping run #%d: %v\n", runs[i].RunNumber, err)
+			continue
+		}
+		runs[i].Jobs = jobs // index, not a range copy: we must modify the real element
+	}
+
 	fmt.Printf("%s · %s · branch %s · %d successful runs\n\n", repoFlag, workflowFlag, branch, len(runs))
 	if len(runs) == 0 {
 		fmt.Println("No successful runs found on this branch.")
 		return nil
 	}
-	for _, r := range runs {
-		fmt.Printf("#%-6d %-10s %-13s %8s  %s\n",
-			r.RunNumber, r.Conclusion, r.Event, r.Duration().Round(time.Second), r.CreatedAt.Format("2006-01-02"))
+
+	s := analyze.Summarize(runs)
+	fmt.Printf("Durations: median %s (fastest %s, slowest %s)\n\n", round(s.Median), round(s.Min), round(s.Max))
+
+	reg, found := analyze.FindRegression(runs)
+	if !found {
+		fmt.Println("No regression found: run times have not jumped and stayed high.")
+		return nil
 	}
+
+	fmt.Println("REGRESSION")
+	fmt.Printf("  CI got slower at run #%d (%s): %s → %s (+%s)\n",
+		reg.Slow.RunNumber, reg.Slow.RunStartedAt.Format("2006-01-02"),
+		round(reg.Baseline), round(reg.After), round(reg.Increase()))
+	fmt.Printf("  Last fast run:  #%-6d %s\n", reg.Fast.RunNumber, reg.Fast.HTMLURL)
+	fmt.Printf("  First slow run: #%-6d %s\n", reg.Slow.RunNumber, reg.Slow.HTMLURL)
 	return nil
+}
+
+// fatal reports whether err affects every request, so continuing is pointless:
+// the user pressed Ctrl+C, the token is bad, or the rate limit is used up.
+func fatal(ctx context.Context, err error) bool {
+	return ctx.Err() != nil ||
+		errors.Is(err, github.ErrUnauthorized) ||
+		errors.Is(err, github.ErrRateLimited)
+}
+
+// round drops sub-second noise for display.
+func round(d time.Duration) time.Duration {
+	return d.Round(time.Second)
 }
 
 // Execute runs the CLI. Ctrl+C cancels the context, which aborts any request in flight.

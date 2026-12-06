@@ -16,6 +16,10 @@ import (
 const (
 	defaultBaseURL = "https://api.github.com"
 	maxPerPage     = 100 // GitHub's limit for one page
+
+	// jobsPerPage is smaller because job responses include every step. Runs with
+	// over a hundred jobs made GitHub fail with 502 Bad Gateway at 100 per page.
+	jobsPerPage = 50
 )
 
 // Errors callers can check with errors.Is.
@@ -55,12 +59,94 @@ type WorkflowRun struct {
 	RunStartedAt time.Time `json:"run_started_at"`
 	UpdatedAt    time.Time `json:"updated_at"`
 	HTMLURL      string    `json:"html_url"`
+
+	// Jobs is filled in by ListJobs; the runs API does not include it.
+	Jobs []Job `json:"-"`
 }
 
-// Duration approximates how long the run took.
-// For a completed run, updated_at is when it last changed, which is when it finished.
+// Duration is the wall-clock time from the first job starting to the last job
+// finishing, ignoring skipped jobs. It needs Jobs; without them it returns 0.
+//
+// The run's own updated_at is NOT a finish time: GitHub can touch old runs months
+// later, which made durations like "5963h" appear on real repositories.
 func (r WorkflowRun) Duration() time.Duration {
-	return r.UpdatedAt.Sub(r.RunStartedAt)
+	var first, last time.Time
+	for _, j := range r.Jobs {
+		if !j.ran() {
+			continue
+		}
+		if first.IsZero() || j.StartedAt.Before(first) {
+			first = j.StartedAt
+		}
+		if j.CompletedAt.After(last) {
+			last = j.CompletedAt
+		}
+	}
+	if first.IsZero() {
+		return 0
+	}
+	return last.Sub(first)
+}
+
+// Job is one job of a workflow run, e.g. "build" or "test".
+type Job struct {
+	ID          int64     `json:"id"`
+	Name        string    `json:"name"`
+	Status      string    `json:"status"`
+	Conclusion  string    `json:"conclusion"`
+	CreatedAt   time.Time `json:"created_at"` // queued
+	StartedAt   time.Time `json:"started_at"` // picked up by a runner
+	CompletedAt time.Time `json:"completed_at"`
+	Steps       []Step    `json:"steps"`
+}
+
+// Duration is how long the job ran, excluding time waiting for a runner.
+func (j Job) Duration() time.Duration {
+	return j.CompletedAt.Sub(j.StartedAt)
+}
+
+// ran reports whether the job actually executed (not skipped, has timestamps).
+func (j Job) ran() bool {
+	return j.Conclusion != "skipped" && !j.StartedAt.IsZero() && !j.CompletedAt.IsZero()
+}
+
+// Step is one step of a job, e.g. "Build image".
+type Step struct {
+	Number      int       `json:"number"`
+	Name        string    `json:"name"`
+	Status      string    `json:"status"`
+	Conclusion  string    `json:"conclusion"`
+	StartedAt   time.Time `json:"started_at"`
+	CompletedAt time.Time `json:"completed_at"`
+}
+
+// Duration is how long the step ran.
+func (s Step) Duration() time.Duration {
+	return s.CompletedAt.Sub(s.StartedAt)
+}
+
+// listJobsResponse matches the top level of the jobs API response.
+type listJobsResponse struct {
+	TotalCount int   `json:"total_count"`
+	Jobs       []Job `json:"jobs"`
+}
+
+// ListJobs returns all jobs (with their steps) of the latest attempt of a run.
+func (c *Client) ListJobs(ctx context.Context, repo string, runID int64) ([]Job, error) {
+	var all []Job
+	for page := 1; ; page++ {
+		path := fmt.Sprintf("/repos/%s/actions/runs/%d/jobs?per_page=%d&page=%d", repo, runID, jobsPerPage, page)
+
+		var body listJobsResponse
+		if err := c.get(ctx, path, &body); err != nil {
+			return nil, fmt.Errorf("list jobs of run %d in %s: %w", runID, repo, err)
+		}
+		all = append(all, body.Jobs...)
+
+		if len(body.Jobs) < jobsPerPage || len(all) >= body.TotalCount {
+			return all, nil
+		}
+	}
 }
 
 // DefaultBranch returns the repository's default branch (e.g. "main" or "trunk").
