@@ -140,6 +140,14 @@ fallback (`restore-keys`) hit, or miss. It uses the messages printed by
 they share. It does not require the cache step itself to get slower: restoring
 nothing is fast, and the cost shows up in later steps that redo the work.
 
+Runner image reads the `Runner Image` block of the "Set up job" step (not the
+`Runner Image Provisioner` block, which has its own `Version:` line). A changed
+`Image:` means a new OS (e.g. `ubuntu-latest` moved); a changed `Version:` is
+the weekly image update. Weekly updates are common, so the finding states the
+change and links GitHub's release notes; it does not claim the update caused
+the slowdown. Self-hosted runners print no image block and are skipped. Only
+release-notes links under `github.com/actions/runner-images/` are quoted.
+
 Reruns compares the share of runs that needed a re-run before and after the
 slowdown: at least 2 re-runs after it, at least 20% of those runs, and at least
 twice the share before. Some projects are flaky all the time, so a re-run alone

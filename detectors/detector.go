@@ -54,5 +54,6 @@ func All() []Detector {
 		QueueTime{},
 		Reruns{},
 		Cache{},
+		RunnerImage{},
 	}
 }
