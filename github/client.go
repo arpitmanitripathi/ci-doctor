@@ -31,7 +31,8 @@ var (
 
 // Client calls the GitHub API with a token.
 type Client struct {
-	httpClient *http.Client
+	httpClient *http.Client // API calls (JSON)
+	logClient  *http.Client // log downloads: longer timeout, never follows redirects
 	baseURL    string
 	token      string
 }
@@ -40,8 +41,16 @@ type Client struct {
 func NewClient(token string) *Client {
 	return &Client{
 		httpClient: &http.Client{Timeout: 30 * time.Second},
-		baseURL:    defaultBaseURL,
-		token:      token,
+		logClient: &http.Client{
+			Timeout: 2 * time.Minute,
+			// Return redirects to us instead of following them, so we decide
+			// where requests go and what they carry. See JobLog.
+			CheckRedirect: func(*http.Request, []*http.Request) error {
+				return http.ErrUseLastResponse
+			},
+		},
+		baseURL: defaultBaseURL,
+		token:   token,
 	}
 }
 
@@ -221,9 +230,28 @@ func (c *Client) ListRuns(ctx context.Context, repo, workflow string, opts ListR
 
 // get sends a GET request to path and decodes the JSON response into out.
 func (c *Client) get(ctx context.Context, path string, out any) error {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+path, nil)
+	req, err := c.newRequest(ctx, path)
 	if err != nil {
 		return err
+	}
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		return statusError(resp)
+	}
+	return json.NewDecoder(resp.Body).Decode(out)
+}
+
+// newRequest builds an authenticated GET request to the GitHub API.
+// This is the only place the token is attached to a request.
+func (c *Client) newRequest(ctx context.Context, path string) (*http.Request, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+path, nil)
+	if err != nil {
+		return nil, err
 	}
 	req.Header.Set("Accept", "application/vnd.github+json")
 	req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
@@ -231,17 +259,12 @@ func (c *Client) get(ctx context.Context, path string, out any) error {
 	if c.token != "" {
 		req.Header.Set("Authorization", "Bearer "+c.token)
 	}
+	return req, nil
+}
 
-	resp, err := c.httpClient.Do(req)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-
+// statusError turns an unsuccessful API response into an error.
+func statusError(resp *http.Response) error {
 	switch {
-	case resp.StatusCode == http.StatusOK:
-		return json.NewDecoder(resp.Body).Decode(out)
-
 	case resp.StatusCode == http.StatusUnauthorized:
 		return fmt.Errorf("%w: the GitHub token is invalid or expired", ErrUnauthorized)
 

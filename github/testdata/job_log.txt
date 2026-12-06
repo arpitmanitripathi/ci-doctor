@@ -1,0 +1,37 @@
+﻿2026-11-20T10:00:00.0500000Z Current runner version: '2.338.2'
+2026-11-20T10:00:00.0600000Z ##[group]Runner Image
+2026-11-20T10:00:00.0700000Z Image: ubuntu-24.04
+2026-11-20T10:00:00.0800000Z Version: 20261101.1.0
+2026-11-20T10:00:00.0900000Z ##[endgroup]
+2026-11-20T10:00:01.2000000Z Complete job name: test
+2026-11-20T10:00:01.5000000Z ##[group]Run actions/checkout@v4
+2026-11-20T10:00:01.5100000Z with:
+2026-11-20T10:00:01.5200000Z ##[endgroup]
+2026-11-20T10:00:02.0000000Z Syncing repository: acme/app
+2026-11-20T10:00:03.1000000Z ##[group]Run ./.github/actions/setup
+2026-11-20T10:00:03.2000000Z ##[endgroup]
+2026-11-20T10:00:03.3000000Z ##[start-action display=Install Go;id=go]
+2026-11-20T10:00:03.4000000Z ##[group]Run actions/setup-go@v5
+2026-11-20T10:00:09.9000000Z Successfully set up Go
+2026-11-20T10:00:09.9500000Z ##[end-action id=go;outcome=success]
+2026-11-20T10:00:10.0500000Z ##[start-action display=Cache;id=cache]
+2026-11-20T10:00:10.0600000Z ##[group]Run actions/cache@v4
+2026-11-20T10:00:10.1000000Z Cache restored successfully
+2026-11-20T10:00:10.1500000Z ##[end-action id=cache;outcome=success]
+2026-11-20T10:00:10.3000000Z ##[group]Run go test ./...
+2026-11-20T10:00:10.3100000Z ##[endgroup]
+2026-11-20T10:00:12.0000000Z [32mok[0m  example.com/app  1.2s
+a line without a timestamp
+
+2026-11-20T10:00:40.0000000Z PASS
+2026-11-20T10:00:41.1000000Z Post job cleanup.
+2026-11-20T10:00:41.1100000Z ##[start-action display=Cache;id=cache]
+2026-11-20T10:00:41.1200000Z Post job cleanup.
+2026-11-20T10:00:41.1300000Z Cache saved successfully
+2026-11-20T10:00:41.1400000Z ##[end-action id=cache;outcome=success]
+2026-11-20T10:00:41.1500000Z ##[start-action display=Install Go;id=go]
+2026-11-20T10:00:41.1600000Z Post job cleanup.
+2026-11-20T10:00:41.1700000Z ##[end-action id=go;outcome=success]
+2026-11-20T10:00:41.2000000Z Post job cleanup.
+2026-11-20T10:00:41.2100000Z Removing credentials
+2026-11-20T10:00:41.3000000Z Cleaning up orphan processes

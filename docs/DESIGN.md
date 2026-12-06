@@ -97,6 +97,18 @@ Known limitations:
   large matrices) are. A slowdown made only of a longer first wait is not
   detected.
 
+### Splitting logs into steps
+
+A job log is one text file. Every line starts with a timestamp, and the API
+gives each step's start and end to the second. Lines are assigned to steps by
+time. Several steps often run within one second (post steps, "Complete job"),
+so inside a step's last second the next step starts at its first line:
+`##[group]Run ...`, `Post job cleanup.` or `Cleaning up orphan processes`.
+Composite actions wrap each inner action in `##[start-action]` /
+`##[end-action]`; opening lines inside those belong to the same step. Lines
+right at a boundary can still land in a neighboring step, so detectors look
+for signals well inside a step.
+
 ### Layer 2 — detectors
 
 Each detector looks for one known cause and reports a finding or stays silent.
@@ -141,9 +153,16 @@ are fetched, so runs that failed and were never re-run are not counted.
   token with read-only `Actions` and `Contents` permissions is sufficient.
 - **Logs.** Processed in memory. Reports quote only short, specific lines,
   never whole logs, since CI logs can contain unmasked secrets.
-- **Untrusted input.** Log archives are read in memory with size limits and never
-  extracted to disk. Go's `regexp` (RE2) runs in linear time, so log parsing is
-  not vulnerable to regex backtracking attacks.
+- **Log downloads.** Logs are fetched per job, only for the jobs being compared.
+  GitHub answers a log request with a redirect to a short-lived signed URL on
+  its storage service. ci-doctor does not follow redirects automatically: it
+  checks the URL is HTTPS and downloads it **without** the token, so the token
+  only ever goes to the GitHub API. The signed URL is never printed, not even
+  in error messages.
+- **Untrusted input.** Logs are read in memory, at most 25 MB per job, and never
+  written to disk. A log over the limit is skipped rather than cut off, because
+  a partial log could lead to wrong conclusions. Go's `regexp` (RE2) runs in
+  linear time, so log parsing is not vulnerable to regex backtracking attacks.
 
 ## Architecture
 
