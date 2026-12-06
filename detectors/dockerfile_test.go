@@ -225,3 +225,88 @@ func TestParseFromsVariableNamingAStage(t *testing.T) {
 		t.Errorf("got %+v, want the golang image and then a stage reference", got)
 	}
 }
+
+// fakeRegistry is a DigestResolver with a fixed answer.
+type fakeRegistry struct {
+	digest string
+	err    error
+	asked  []string
+}
+
+func (f *fakeRegistry) Digest(ctx context.Context, image string) (string, error) {
+	f.asked = append(f.asked, image)
+	return f.digest, f.err
+}
+
+func TestDockerPinSuggestsPinnedLine(t *testing.T) {
+	current := "sha256:" + strings.Repeat("d", 64)
+	slowDigest := "sha256:" + strings.Repeat("b", 64)
+	line := "FROM --platform=$BUILDPLATFORM rust:${RUST_VERSION}-bookworm"
+
+	tests := []struct {
+		name       string
+		registry   DigestResolver
+		wantDigest string
+		wantSource string
+	}{
+		{"current digest from the registry", &fakeRegistry{digest: current}, current, "what the tag points to now"},
+		{"registry failed: digest from the slow run", &fakeRegistry{err: errors.New("timeout")}, slowDigest, "run #7 (registry lookup failed: timeout)"},
+		{"registry turned off", nil, slowDigest, "run #7 (registry lookup turned off)"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			in := pinInput(t, &fakeFiles{files: map[string]string{"Dockerfile": multiStage}})
+			in.Registry = tt.registry
+
+			got, err := DockerPin{}.Detect(context.Background(), in)
+			if err != nil || len(got) != 1 {
+				t.Fatalf("got %v, %v", got, err)
+			}
+			ev := got[0].Evidence
+			want := "replace with: " + line + "@" + tt.wantDigest + " AS base"
+			if ev[2] != want {
+				t.Errorf("suggestion:\n got  %s\n want %s", ev[2], want)
+			}
+			if !strings.Contains(ev[3], tt.wantSource) {
+				t.Errorf("source = %q, want it to mention %q", ev[3], tt.wantSource)
+			}
+		})
+	}
+
+	reg := &fakeRegistry{digest: current}
+	in := pinInput(t, &fakeFiles{files: map[string]string{"Dockerfile": multiStage}})
+	in.Registry = reg
+	DockerPin{}.Detect(context.Background(), in)
+	if len(reg.asked) != 1 || reg.asked[0] != "docker.io/library/rust:1-bookworm" {
+		t.Errorf("registry asked for %q, want the full image name with the ARG resolved", reg.asked)
+	}
+}
+
+func TestPinnedTextKeepsTheLineAsWritten(t *testing.T) {
+	d := "sha256:" + strings.Repeat("e", 64)
+	tests := map[string]string{
+		"FROM rust:1":                          "FROM rust:1@" + d,
+		"from node:22 as build":                "from node:22@" + d + " as build",
+		"FROM --platform=linux/amd64 alpine:3": "FROM --platform=linux/amd64 alpine:3@" + d,
+	}
+	for in, want := range tests {
+		f := parseFroms(in)[0]
+		before := f.parts[f.imageAt]
+		if got := f.pinnedText(d); got != want {
+			t.Errorf("pinnedText(%q) = %q, want %q", in, got, want)
+		}
+		if f.parts[f.imageAt] != before {
+			t.Errorf("pinnedText modified the parsed instruction: %q", f.parts[f.imageAt])
+		}
+	}
+}
+
+func TestPrintableStripsTerminalEscapes(t *testing.T) {
+	evil := "FROM rust:1\x1b]0;pwned\x07\x1b[2J AS base"
+	if got := quote(evil); strings.ContainsAny(got, "\x1b\x07") {
+		t.Errorf("quote kept control characters: %q", got)
+	}
+	if got := printable("a\tb\r\nc"); got != "a\tbc" {
+		t.Errorf("printable = %q, want tabs kept and other control characters removed", got)
+	}
+}

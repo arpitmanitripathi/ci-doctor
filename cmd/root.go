@@ -12,6 +12,7 @@ import (
 	"github.com/arpitmanitripathi/ci-doctor/analyze"
 	"github.com/arpitmanitripathi/ci-doctor/detectors"
 	"github.com/arpitmanitripathi/ci-doctor/github"
+	"github.com/arpitmanitripathi/ci-doctor/registry"
 	"github.com/spf13/cobra"
 )
 
@@ -23,10 +24,11 @@ const maxRuns = 200
 
 // Flag values, filled in by cobra before RunE runs.
 var (
-	repoFlag     string
-	workflowFlag string
-	branchFlag   string
-	runsFlag     int
+	repoFlag       string
+	workflowFlag   string
+	branchFlag     string
+	runsFlag       int
+	noRegistryFlag bool
 )
 
 // repoPattern matches "owner/name" using the characters GitHub allows.
@@ -57,6 +59,7 @@ func init() {
 	rootCmd.Flags().StringVar(&workflowFlag, "workflow", "", "workflow file name, e.g. ci.yml")
 	rootCmd.Flags().StringVar(&branchFlag, "branch", "", "branch to analyze (default: the repository's default branch)")
 	rootCmd.Flags().IntVar(&runsFlag, "runs", 30, "number of recent successful runs to analyze")
+	rootCmd.Flags().BoolVar(&noRegistryFlag, "no-registry", false, "do not contact container registries to look up current image digests")
 }
 
 func run(cmd *cobra.Command, args []string) error {
@@ -143,9 +146,15 @@ func run(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
-	findings, err := runDetectors(ctx, detectors.Input{
+	in := detectors.Input{
 		Repo: repo, Fast: reg.Fast, Slow: reg.Slow, Runs: runs, Logs: logs, Files: client,
-	})
+	}
+	// Assign only when enabled: an interface holding a nil pointer is not nil,
+	// so "in.Registry = (*registry.Client)(nil)" would make "in.Registry == nil" false.
+	if !noRegistryFlag {
+		in.Registry = registry.NewClient()
+	}
+	findings, err := runDetectors(ctx, in)
 	if err != nil {
 		return err
 	}

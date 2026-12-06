@@ -48,7 +48,7 @@ Everything is auto-detected where possible:
 
 Flags override detection: `--repo owner/name`, `--workflow ci.yml`, `--branch`,
 `--runs` (1–200, default 30; each run costs API requests, and the limit is
-5,000 an hour), `--json`.
+5,000 an hour), `--no-registry`, `--json`.
 
 ## How it works
 
@@ -179,6 +179,19 @@ contents API, and reports the `FROM` line that uses the moved tag without an
 not known). The path comes from a log, which is untrusted, so it is validated
 before it is used in a request: relative, no `..`, no URL characters.
 
+Docker cache (part 3, the fix) prints the `FROM` line to paste, with the
+image pinned to the digest its tag points to now:
+
+```
+replace with: FROM rust:1-bookworm@sha256:… AS base
+```
+
+The current digest is looked up with a `HEAD` request for the image manifest
+(multi-platform index first, the same digest BuildKit resolves; a `HEAD` does
+not count against Docker Hub's pull limit). If the lookup is off or fails, the
+digest the tag had in the slow run is suggested instead, and the report says
+which one it is.
+
 Reruns compares the share of runs that needed a re-run before and after the
 slowdown: at least 2 re-runs after it, at least 20% of those runs, and at least
 twice the share before. Some projects are flaky all the time, so a re-run alone
@@ -212,6 +225,17 @@ are fetched, so runs that failed and were never re-run are not counted.
   checks the URL is HTTPS and downloads it **without** the token, so the token
   only ever goes to the GitHub API. The signed URL is never printed, not even
   in error messages.
+- **Container registries.** Only to suggest a pinned `FROM` line, ci-doctor
+  asks a registry for an image's current digest. Image names come from the
+  repository's Dockerfile, which is untrusted, so only these public registries
+  are contacted: docker.io, ghcr.io, gcr.io, quay.io, mcr.microsoft.com and
+  public.ecr.aws; over HTTPS, without following redirects, using anonymous
+  tokens only, and never with the GitHub token. A token address sent by a
+  registry must be on that registry's own host (or auth.docker.io for Docker
+  Hub). `--no-registry` turns lookups off.
+- **Terminal output.** Text from logs and Dockerfiles has control characters
+  removed before it is printed, so escape sequences hidden in it cannot change
+  what the terminal shows.
 - **Untrusted input.** Logs are read in memory, at most 25 MB per job, and never
   written to disk. A log over the limit is skipped rather than cut off, because
   a partial log could lead to wrong conclusions. Go's `regexp` (RE2) runs in

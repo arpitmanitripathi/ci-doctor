@@ -2,6 +2,7 @@ package detectors
 
 import (
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/arpitmanitripathi/ci-doctor/analyze"
@@ -45,7 +46,7 @@ func stepNames(steps []github.Step) []string {
 const maxQuote = 160
 
 func quote(line string) string {
-	line = strings.TrimSpace(line)
+	line = strings.TrimSpace(printable(line))
 	if len(line) <= maxQuote {
 		return line
 	}
@@ -56,4 +57,16 @@ func quote(line string) string {
 		cut--
 	}
 	return line[:cut] + "…"
+}
+
+// printable removes control characters. Text from logs and Dockerfiles is
+// printed to the user's terminal, and escape sequences hidden in it could
+// change what the terminal shows.
+func printable(s string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) && r != '\t' {
+			return -1 // strings.Map drops the character
+		}
+		return r
+	}, s)
 }

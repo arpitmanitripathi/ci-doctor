@@ -42,6 +42,10 @@ type Input struct {
 	// Files reads repository files at a commit (e.g. the Dockerfile). Nil means
 	// checks that need files are skipped.
 	Files FileFetcher
+
+	// Registry looks up current image digests. Nil means no registry is
+	// contacted (--no-registry).
+	Registry DigestResolver
 }
 
 // Finding is one explained cause.

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"path"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/arpitmanitripathi/ci-doctor/github"
@@ -18,12 +19,20 @@ type FileFetcher interface {
 	FileContent(ctx context.Context, repo, path, ref string) ([]byte, error)
 }
 
+// DigestResolver looks up the digest an image tag points to now.
+// *registry.Client implements it.
+type DigestResolver interface {
+	Digest(ctx context.Context, image string) (string, error)
+}
+
 // fromInstr is one FROM instruction in a Dockerfile.
 type fromInstr struct {
-	line   int    // 1-based line number where the instruction starts
-	text   string // the instruction as written
-	image  string // the image after ARG substitution; "" if not an image (scratch, a stage) or unresolved
-	pinned bool   // the image has an @sha256: digest
+	line    int      // 1-based line number where the instruction starts
+	text    string   // the instruction as written (continuation lines joined)
+	parts   []string // the words of text; parts[imageAt] is the image as written
+	imageAt int
+	image   string // the image after ARG substitution; "" if not an image (scratch, a stage) or unresolved
+	pinned  bool   // the image has an @sha256: digest
 }
 
 var argRef = regexp.MustCompile(`\$\{(\w+)(?::-([^}]*))?\}|\$(\w+)`)
@@ -51,14 +60,15 @@ func parseFroms(dockerfile string) []fromInstr {
 			args[name] = strings.Trim(value, `"'`)
 
 		case "FROM":
-			f := fromInstr{line: ins.line, text: ins.text}
-			fields := strings.Fields(rest)
-			for len(fields) > 0 && strings.HasPrefix(fields[0], "--") {
-				fields = fields[1:] // --platform=... and other flags
+			f := fromInstr{line: ins.line, text: ins.text, parts: strings.Fields(ins.text)}
+			f.imageAt = 1
+			for f.imageAt < len(f.parts) && strings.HasPrefix(f.parts[f.imageAt], "--") {
+				f.imageAt++ // --platform=... and other flags
 			}
-			if len(fields) == 0 {
+			if f.imageAt == len(f.parts) {
 				continue
 			}
+			fields := f.parts[f.imageAt:]
 			ref, ok := substitute(fields[0], args)
 			if len(fields) >= 3 && strings.EqualFold(fields[1], "AS") {
 				stages[strings.ToLower(fields[2])] = true
@@ -71,6 +81,14 @@ func parseFroms(dockerfile string) []fromInstr {
 		}
 	}
 	return froms
+}
+
+// pinnedText returns the instruction with digest added to the image, keeping
+// everything else as written: "FROM rust:1 AS base" → "FROM rust:1@sha256:… AS base".
+func (f fromInstr) pinnedText(digest string) string {
+	parts := slices.Clone(f.parts) // do not modify f's slice
+	parts[f.imageAt] += "@" + digest
+	return strings.Join(parts, " ")
 }
 
 // instruction is one Dockerfile instruction, with continuation lines joined.
@@ -243,6 +261,7 @@ func (dp DockerPin) Detect(ctx context.Context, in Input) ([]Finding, error) {
 						continue
 					}
 					seen[key] = true
+					digest, source := dp.suggestDigest(ctx, in, from.image, c)
 					findings = append(findings, Finding{
 						Detector: dp.Name(),
 						Summary:  fmt.Sprintf("%s line %d uses a floating tag: %s", file, from.line, quote(from.text)),
@@ -250,10 +269,12 @@ func (dp DockerPin) Detect(ctx context.Context, in Input) ([]Finding, error) {
 							fmt.Sprintf("the tag resolved to %s in run #%d and %s in run #%d",
 								short(c.from), in.Fast.RunNumber, short(c.to), in.Slow.RunNumber),
 							fmt.Sprintf("Dockerfile read at commit %.7s", in.Slow.HeadSHA),
+							// Not quote(): the line must stay whole to be pasted.
+							"replace with: " + printable(from.pinnedText(digest)),
+							source,
 						},
-						Fix: "Pin the image by digest (FROM image:tag@sha256:...) so it only changes in a " +
-							"reviewed pull request. Dependabot (package-ecosystem: docker) or Renovate " +
-							"keeps the pin up to date.",
+						Fix: "Pin the image by digest so it only changes in a reviewed pull request. " +
+							"Dependabot (package-ecosystem: docker) or Renovate keeps the pin up to date.",
 					})
 				}
 			}
@@ -264,4 +285,19 @@ func (dp DockerPin) Detect(ctx context.Context, in Input) ([]Finding, error) {
 		return nil, errors.Join(errs...) // one error holding all of them
 	}
 	return findings, nil
+}
+
+// suggestDigest picks the digest for the pinned line: the tag's current digest
+// from the registry, or, if that is not possible, the digest the tag had in the
+// slow run. It also returns a line saying where the digest came from.
+func (DockerPin) suggestDigest(ctx context.Context, in Input, image string, c baseChange) (digest, source string) {
+	if in.Registry == nil {
+		return c.to, fmt.Sprintf("digest: what the tag pointed to in run #%d (registry lookup turned off)", in.Slow.RunNumber)
+	}
+	d, err := in.Registry.Digest(ctx, normalizeImage(image))
+	if err != nil {
+		return c.to, fmt.Sprintf("digest: what the tag pointed to in run #%d (registry lookup failed: %s)",
+			in.Slow.RunNumber, quote(err.Error()))
+	}
+	return d, "digest: what the tag points to now, from the registry"
 }
