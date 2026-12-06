@@ -77,6 +77,9 @@ func TestDiffRunsFindsTheSlowStep(t *testing.T) {
 	if s := top.Steps[0]; s.Fast != 5*time.Minute || s.Slow != 21*time.Minute {
 		t.Errorf("Build image = %v → %v, want 5m → 21m", s.Fast, s.Slow)
 	}
+	if top.FastJob.Name != "build" || top.SlowJob.Name != "build" || len(top.SlowJob.Steps) != 3 {
+		t.Errorf("JobDiff must carry both jobs: fast %q, slow %q", top.FastJob.Name, top.SlowJob.Name)
+	}
 }
 
 func TestDiffRunsNewAndGoneJobs(t *testing.T) {

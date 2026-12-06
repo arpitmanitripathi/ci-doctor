@@ -27,6 +27,9 @@ func (t Timing) Delta() time.Duration {
 type JobDiff struct {
 	Timing          // embedded: JobDiff gets Name, Fast, Slow, New, Gone and Delta()
 	Steps  []Timing // sorted by Delta, largest first
+
+	FastJob github.Job // the job in the fast run (zero value if New)
+	SlowJob github.Job // the job in the slow run (zero value if Gone)
 }
 
 // DiffRuns compares every job and step of two runs, to show where the time went.
@@ -44,10 +47,12 @@ func DiffRuns(fast, slow github.WorkflowRun) []JobDiff {
 		if p.fast >= 0 {
 			j := fastJobs[p.fast]
 			d.Name, d.Fast, fastSteps = j.Name, j.Duration(), j.Steps
+			d.FastJob = j
 		}
 		if p.slow >= 0 {
 			j := slowJobs[p.slow]
 			d.Name, d.Slow, slowSteps = j.Name, j.Duration(), j.Steps
+			d.SlowJob = j
 		}
 		d.New, d.Gone = p.fast < 0, p.slow < 0
 		d.Steps = diffSteps(fastSteps, slowSteps)

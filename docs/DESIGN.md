@@ -118,7 +118,7 @@ All detectors implement one interface, so adding a cause means adding a file.
 |---|------------------|--------------------------------------------------------------|-------------|
 | 1 | Queue time       | job `created_at` → `started_at` grew                         | API         |
 | 2 | Reruns           | share of runs with `run_attempt` > 1 grew since the slowdown | API         |
-| 3 | Dependency cache | `actions/cache` / `setup-*` cache hit → miss                 | Logs        |
+| 3 | Dependency cache | `actions/cache` / `setup-*` cache got worse (exact → fallback → miss) | Logs |
 | 4 | Runner image     | runner image version differs between fast and slow run       | Logs        |
 | 5 | Docker cache     | build layers lost `CACHED`; base image digest changed; `FROM` not pinned → suggest `@sha256` digest | Logs, Dockerfile, registry |
 
@@ -129,6 +129,16 @@ Queue time compares the **longest** wait in each run, not the sum: jobs wait in
 parallel, so ten jobs each waiting one minute at once cost one minute. It
 reports when the longest wait grew by at least 1 minute and at least doubled.
 On GitHub-hosted runners normal waits are a few seconds.
+
+Log-based detectors read the logs of the 3 jobs that slowed down most, in both
+runs (6 downloads). Logs older than the repository's retention period (90 days
+by default) are gone; those checks are then skipped, and the report says so.
+
+Dependency cache compares, step by step, what each cache restore did: exact hit,
+fallback (`restore-keys`) hit, or miss. It uses the messages printed by
+`actions/cache`, the `actions/setup-*` actions and the `@actions/cache` library
+they share. It does not require the cache step itself to get slower: restoring
+nothing is fast, and the cost shows up in later steps that redo the work.
 
 Reruns compares the share of runs that needed a re-run before and after the
 slowdown: at least 2 re-runs after it, at least 20% of those runs, and at least

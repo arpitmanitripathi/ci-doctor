@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -132,9 +133,15 @@ func run(cmd *cobra.Command, args []string) error {
 	fmt.Printf("  Last fast run:  #%-6d %s\n", reg.Fast.RunNumber, reg.Fast.HTMLURL)
 	fmt.Printf("  First slow run: #%-6d %s\n", reg.Slow.RunNumber, reg.Slow.HTMLURL)
 
-	printDiff(analyze.DiffRuns(reg.Fast, reg.Slow), reg.Fast.RunNumber, reg.Slow.RunNumber)
+	diff := analyze.DiffRuns(reg.Fast, reg.Slow)
+	printDiff(diff, reg.Fast.RunNumber, reg.Slow.RunNumber)
 
-	findings, err := runDetectors(ctx, detectors.Input{Repo: repo, Fast: reg.Fast, Slow: reg.Slow, Runs: runs})
+	logs, err := fetchLogs(ctx, client, repo, diff)
+	if err != nil {
+		return err
+	}
+
+	findings, err := runDetectors(ctx, detectors.Input{Repo: repo, Fast: reg.Fast, Slow: reg.Slow, Runs: runs, Logs: logs})
 	if err != nil {
 		return err
 	}
@@ -242,6 +249,70 @@ func ran(d time.Duration, missing bool) string {
 		return "–"
 	}
 	return round(d).String()
+}
+
+// maxLogJobs is how many of the most slowed-down jobs get their logs checked.
+// Each one means two downloads (fast and slow run) of up to 25 MB.
+const maxLogJobs = 3
+
+// fetchLogs downloads the logs of the jobs that slowed down most, in both runs.
+// Jobs whose logs cannot be downloaded are left out with a warning.
+func fetchLogs(ctx context.Context, client *github.Client, repo string, diff []analyze.JobDiff) ([]detectors.JobLogs, error) {
+	var picked []analyze.JobDiff
+	for _, d := range diff { // sorted by time added, largest first
+		if len(picked) == maxLogJobs || d.Delta() <= 0 {
+			break
+		}
+		if !d.New && !d.Gone { // a log to compare needs the job in both runs
+			picked = append(picked, d)
+		}
+	}
+	if len(picked) == 0 {
+		return nil, nil
+	}
+
+	fmt.Fprintf(os.Stderr, "Downloading logs of %d jobs...\n", len(picked))
+	// Index 2i is job i in the fast run, 2i+1 the same job in the slow run.
+	texts := make([]string, 2*len(picked))
+	errs := make([]error, 2*len(picked))
+	parallel(ctx, len(texts), maxParallel, func(i int) {
+		job := picked[i/2].FastJob
+		if i%2 == 1 {
+			job = picked[i/2].SlowJob
+		}
+		texts[i], errs[i] = client.JobLog(ctx, repo, job.ID)
+	})
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
+	var logs []detectors.JobLogs
+	expired := false
+	for i, d := range picked {
+		fastErr, slowErr := errs[2*i], errs[2*i+1]
+		if err := cmp.Or(fastErr, slowErr); err != nil { // the first non-nil error
+			if stopsEverything(err) {
+				return nil, err
+			}
+			if errors.Is(err, github.ErrNotFound) {
+				expired = true
+			} else {
+				fmt.Fprintf(os.Stderr, "warning: skipping logs of job %q: %v\n", d.Name, err)
+			}
+			continue
+		}
+		logs = append(logs, detectors.JobLogs{
+			Fast:    d.FastJob,
+			Slow:    d.SlowJob,
+			FastLog: github.SplitLog(texts[2*i], d.FastJob.Steps),
+			SlowLog: github.SplitLog(texts[2*i+1], d.SlowJob.Steps),
+		})
+	}
+	if expired {
+		fmt.Fprintln(os.Stderr, "note: some logs are no longer available (GitHub deletes them after the "+
+			"repository's retention period, 90 days by default), so checks that read logs were skipped for those jobs.")
+	}
+	return logs, nil
 }
 
 // fetchJobs fills in runs[i].Jobs for every run, several runs at a time.

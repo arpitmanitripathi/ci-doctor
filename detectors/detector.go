@@ -34,6 +34,10 @@ type Input struct {
 	// Runs is every fetched run, in any order. Detectors that look at history
 	// (before vs after the slowdown) split it at Slow.RunStartedAt.
 	Runs []github.WorkflowRun
+
+	// Logs holds the logs of the jobs that slowed down most. It is empty if
+	// logs could not be downloaded (e.g. GitHub deleted them after 90 days).
+	Logs []JobLogs
 }
 
 // Finding is one explained cause.
@@ -49,5 +53,6 @@ func All() []Detector {
 	return []Detector{
 		QueueTime{},
 		Reruns{},
+		Cache{},
 	}
 }
