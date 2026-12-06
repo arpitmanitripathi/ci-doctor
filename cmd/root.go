@@ -143,7 +143,9 @@ func run(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
-	findings, err := runDetectors(ctx, detectors.Input{Repo: repo, Fast: reg.Fast, Slow: reg.Slow, Runs: runs, Logs: logs})
+	findings, err := runDetectors(ctx, detectors.Input{
+		Repo: repo, Fast: reg.Fast, Slow: reg.Slow, Runs: runs, Logs: logs, Files: client,
+	})
 	if err != nil {
 		return err
 	}

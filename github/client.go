@@ -71,6 +71,7 @@ type WorkflowRun struct {
 	Status       string    `json:"status"`
 	Conclusion   string    `json:"conclusion"`
 	HeadBranch   string    `json:"head_branch"`
+	HeadSHA      string    `json:"head_sha"` // the commit the run built
 	CreatedAt    time.Time `json:"created_at"`
 	RunStartedAt time.Time `json:"run_started_at"`
 	UpdatedAt    time.Time `json:"updated_at"`

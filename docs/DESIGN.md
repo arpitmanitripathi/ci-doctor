@@ -168,6 +168,17 @@ shows the digest the tag resolved to, so a floating tag that moved to a new
 image is visible from the logs alone. The legacy builder (`DOCKER_BUILDKIT=0`,
 "Step 3/6 : ...", "Using cache") is not supported.
 
+Docker cache (part 2, the Dockerfile) runs when a base image's tag resolved
+to a different digest. It finds which Dockerfile the build step used (the
+`file:` input of `docker/build-push-action`, a `-f` flag, or `context:` plus
+the file name BuildKit prints), reads it at the slow run's commit through the
+contents API, and reports the `FROM` line that uses the moved tag without an
+`@sha256:` digest. It handles multi-stage builds, flags such as `--platform`,
+`scratch`, line continuations, and variables from `ARG` lines before the first
+`FROM`, using their default values (build arguments passed by the workflow are
+not known). The path comes from a log, which is untrusted, so it is validated
+before it is used in a request: relative, no `..`, no URL characters.
+
 Reruns compares the share of runs that needed a re-run before and after the
 slowdown: at least 2 re-runs after it, at least 20% of those runs, and at least
 twice the share before. Some projects are flaky all the time, so a re-run alone

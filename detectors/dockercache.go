@@ -115,20 +115,10 @@ func (dc DockerCache) Detect(ctx context.Context, in Input) ([]Finding, error) {
 
 // compare looks at one build step in both runs.
 func (dc DockerCache) compare(fast, slow []layer, step, job string) (Finding, bool) {
-	var rebuilt []layer      // cached before, built now; in log order
-	var baseChanges []string // evidence lines
+	var rebuilt []layer // cached before, built now; in log order
 	var added time.Duration
-
-	for _, p := range analyze.Match(keys(fast), keys(slow)) {
-		if p.Fast < 0 || p.Slow < 0 {
-			continue // the Dockerfile itself changed here
-		}
-		f, s := fast[p.Fast], slow[p.Slow]
-		if f.digest != "" && s.digest != "" && f.digest != s.digest {
-			baseChanges = append(baseChanges, fmt.Sprintf("base image %s changed: %s → %s",
-				quote(s.image), short(f.digest), short(s.digest)))
-		}
-		if f.cached && !s.cached {
+	for _, p := range matchLayers(fast, slow) {
+		if f, s := fast[p.Fast], slow[p.Slow]; f.cached && !s.cached {
 			rebuilt = append(rebuilt, s)
 			added += s.duration
 		}
@@ -136,13 +126,18 @@ func (dc DockerCache) compare(fast, slow []layer, step, job string) (Finding, bo
 	if len(rebuilt) == 0 {
 		return Finding{}, false
 	}
+	var baseChanged []string // evidence lines
+	for _, c := range baseChanges(fast, slow) {
+		baseChanged = append(baseChanged, fmt.Sprintf("base image %s changed: %s → %s",
+			quote(c.image), short(c.from), short(c.to)))
+	}
 
 	f := Finding{
 		Detector: dc.Name(),
 		Summary: fmt.Sprintf("Docker build cache lost in step %q (job %q): %d layers rebuilt, %s of build time",
 			step, job, len(rebuilt), added.Round(time.Second)),
 	}
-	f.Evidence = append(f.Evidence, baseChanges...)
+	f.Evidence = append(f.Evidence, baseChanged...)
 	// In log order, the first rebuilt layer is where the cache broke: every
 	// layer after a changed one must be rebuilt too.
 	f.Evidence = append(f.Evidence, "cache broke at: "+quote(rebuilt[0].name))
@@ -153,7 +148,7 @@ func (dc DockerCache) compare(fast, slow []layer, step, job string) (Finding, bo
 		f.Evidence = append(f.Evidence, fmt.Sprintf("rebuilt: %s (%s)", quote(l.name), l.duration.Round(time.Second)))
 	}
 
-	if len(baseChanges) > 0 {
+	if len(baseChanged) > 0 {
 		f.Fix = "The base image tag now points to a different image, so the layers after FROM could " +
 			"not be reused. Pin the base image by digest (FROM image:tag@sha256:...) so it only changes " +
 			"when you choose, and let Dependabot or Renovate open pull requests to update the pin."
@@ -163,6 +158,35 @@ func (dc DockerCache) compare(fast, slow []layer, step, job string) (Finding, bo
 			"a build argument changed, or the build cache was not available (check cache-from and cache-to)."
 	}
 	return f, true
+}
+
+// matchLayers pairs the same layers of two builds; layers found in only one
+// build (the Dockerfile changed there) are left out.
+func matchLayers(fast, slow []layer) []analyze.Pair {
+	var out []analyze.Pair
+	for _, p := range analyze.Match(keys(fast), keys(slow)) {
+		if p.Fast >= 0 && p.Slow >= 0 {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// baseChange is a base image whose tag resolved to a different image.
+type baseChange struct {
+	image    string // as BuildKit prints it: "docker.io/library/rust:1-bookworm"
+	from, to string // digests in the fast and the slow run
+}
+
+func baseChanges(fast, slow []layer) []baseChange {
+	var out []baseChange
+	for _, p := range matchLayers(fast, slow) {
+		f, s := fast[p.Fast], slow[p.Slow]
+		if f.digest != "" && s.digest != "" && f.digest != s.digest {
+			out = append(out, baseChange{image: s.image, from: f.digest, to: s.digest})
+		}
+	}
+	return out
 }
 
 func keys(layers []layer) []string {

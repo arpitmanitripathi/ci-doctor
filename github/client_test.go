@@ -87,6 +87,9 @@ func TestListRunsSendsCorrectRequestAndDecodesResponse(t *testing.T) {
 	if runs[1].RunAttempt != 2 {
 		t.Errorf("second run attempt = %d, want 2", runs[1].RunAttempt)
 	}
+	if first.HeadSHA != "4242424242424242424242424242424242424242" {
+		t.Errorf("head_sha = %q", first.HeadSHA)
+	}
 }
 
 func TestListJobsDecodesJobsAndSteps(t *testing.T) {

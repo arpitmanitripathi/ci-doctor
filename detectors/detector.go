@@ -38,6 +38,10 @@ type Input struct {
 	// Logs holds the logs of the jobs that slowed down most. It is empty if
 	// logs could not be downloaded (e.g. GitHub deleted them after 90 days).
 	Logs []JobLogs
+
+	// Files reads repository files at a commit (e.g. the Dockerfile). Nil means
+	// checks that need files are skipped.
+	Files FileFetcher
 }
 
 // Finding is one explained cause.
@@ -56,5 +60,6 @@ func All() []Detector {
 		Cache{},
 		RunnerImage{},
 		DockerCache{},
+		DockerPin{},
 	}
 }
