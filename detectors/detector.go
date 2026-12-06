@@ -55,5 +55,6 @@ func All() []Detector {
 		Reruns{},
 		Cache{},
 		RunnerImage{},
+		DockerCache{},
 	}
 }

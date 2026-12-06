@@ -149,6 +149,25 @@ change and links GitHub's release notes; it does not claim the update caused
 the slowdown. Self-hosted runners print no image block and are skipped. Only
 release-notes links under `github.com/actions/runner-images/` are quoted.
 
+Docker cache (part 1, build logs) reads BuildKit's plain-text progress output,
+which `docker/build-push-action` and `docker buildx build` print in CI:
+
+```
+#14 [base 1/3] FROM docker.io/library/rust:1-bookworm@sha256:70bd…
+#17 [base 2/3] RUN apt-get install -y libssl-dev
+#17 CACHED
+#18 [base 3/3] RUN cargo install cargo-nextest
+#18 DONE 574.2s
+```
+
+A layer's identity is its prefix (stage and/or platform) plus the instruction,
+without the `2/3` position, which shifts when a line is added. Layers that were
+`CACHED` in the fast run and rebuilt in the slow run are reported, with the
+first one in log order as the point where the cache broke. The `FROM` line
+shows the digest the tag resolved to, so a floating tag that moved to a new
+image is visible from the logs alone. The legacy builder (`DOCKER_BUILDKIT=0`,
+"Step 3/6 : ...", "Using cache") is not supported.
+
 Reruns compares the share of runs that needed a re-run before and after the
 slowdown: at least 2 re-runs after it, at least 20% of those runs, and at least
 twice the share before. Some projects are flaky all the time, so a re-run alone
