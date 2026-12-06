@@ -30,6 +30,10 @@ type Input struct {
 	Repo string             // "owner/name"
 	Fast github.WorkflowRun // last fast run, with jobs
 	Slow github.WorkflowRun // first slow run, with jobs
+
+	// Runs is every fetched run, in any order. Detectors that look at history
+	// (before vs after the slowdown) split it at Slow.RunStartedAt.
+	Runs []github.WorkflowRun
 }
 
 // Finding is one explained cause.
@@ -44,5 +48,6 @@ type Finding struct {
 func All() []Detector {
 	return []Detector{
 		QueueTime{},
+		Reruns{},
 	}
 }

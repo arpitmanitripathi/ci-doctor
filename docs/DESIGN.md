@@ -105,7 +105,7 @@ All detectors implement one interface, so adding a cause means adding a file.
 | # | Detector         | Signal                                                       | Source      |
 |---|------------------|--------------------------------------------------------------|-------------|
 | 1 | Queue time       | job `created_at` → `started_at` grew                         | API         |
-| 2 | Reruns           | `run_attempt` > 1                                            | API         |
+| 2 | Reruns           | share of runs with `run_attempt` > 1 grew since the slowdown | API         |
 | 3 | Dependency cache | `actions/cache` / `setup-*` cache hit → miss                 | Logs        |
 | 4 | Runner image     | runner image version differs between fast and slow run       | Logs        |
 | 5 | Docker cache     | build layers lost `CACHED`; base image digest changed; `FROM` not pinned → suggest `@sha256` digest | Logs, Dockerfile, registry |
@@ -117,6 +117,13 @@ Queue time compares the **longest** wait in each run, not the sum: jobs wait in
 parallel, so ten jobs each waiting one minute at once cost one minute. It
 reports when the longest wait grew by at least 1 minute and at least doubled.
 On GitHub-hosted runners normal waits are a few seconds.
+
+Reruns compares the share of runs that needed a re-run before and after the
+slowdown: at least 2 re-runs after it, at least 20% of those runs, and at least
+twice the share before. Some projects are flaky all the time, so a re-run alone
+is not a finding. Re-runs do not make measured durations longer (they are left
+out), but each one means a developer waited for CI twice. Only successful runs
+are fetched, so runs that failed and were never re-run are not counted.
 
 ## Non-goals (v1)
 

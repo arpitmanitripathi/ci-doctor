@@ -144,7 +144,7 @@ func run(cmd *cobra.Command, args []string) error {
 
 	printDiff(analyze.DiffRuns(reg.Fast, reg.Slow), reg.Fast.RunNumber, reg.Slow.RunNumber)
 
-	findings, err := runDetectors(ctx, detectors.Input{Repo: repo, Fast: reg.Fast, Slow: reg.Slow})
+	findings, err := runDetectors(ctx, detectors.Input{Repo: repo, Fast: reg.Fast, Slow: reg.Slow, Runs: runs})
 	if err != nil {
 		return err
 	}
