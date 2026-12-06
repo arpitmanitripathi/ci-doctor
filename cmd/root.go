@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/signal"
 	"regexp"
+	"strings"
 	"time"
 
 	"github.com/arpitmanitripathi/ci-doctor/github"
@@ -26,6 +27,17 @@ var (
 // repoPattern matches "owner/name" using the characters GitHub allows.
 // Validating it also stops input like "../../x" from changing the API path.
 var repoPattern = regexp.MustCompile(`^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$`)
+
+// validRepo reports whether s is a safe "owner/name".
+// The pattern allows dots in names (e.g. "my.app"), so "." and ".." are
+// rejected separately: they are path segments, not repository names.
+func validRepo(s string) bool {
+	if !repoPattern.MatchString(s) {
+		return false
+	}
+	_, name, _ := strings.Cut(s, "/")
+	return name != "." && name != ".."
+}
 
 var rootCmd = &cobra.Command{
 	Use:     "ci-doctor",
@@ -49,7 +61,7 @@ func run(cmd *cobra.Command, args []string) error {
 	if repoFlag == "" || workflowFlag == "" {
 		return errors.New("--repo and --workflow are required (auto-detection comes later)")
 	}
-	if !repoPattern.MatchString(repoFlag) {
+	if !validRepo(repoFlag) {
 		return fmt.Errorf("--repo must look like owner/name, got %q", repoFlag)
 	}
 	if runsFlag < 1 {
