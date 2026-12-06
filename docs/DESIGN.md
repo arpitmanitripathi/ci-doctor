@@ -148,6 +148,10 @@ are fetched, so runs that failed and were never re-run are not counted.
 ## Security and privacy
 
 - **Read-only.** The tool never writes to GitHub.
+- **Polite.** At most 5 requests run at once, following GitHub's guidance
+  against bursts of concurrent requests. If GitHub fails with a server error
+  while listing a run's jobs (large runs can time out), the request is retried
+  once with smaller pages.
 - **Token handling.** Read from the environment only. Sent only to
   `api.github.com`. Never printed, logged, or written to disk. A fine-grained
   token with read-only `Actions` and `Contents` permissions is sufficient.

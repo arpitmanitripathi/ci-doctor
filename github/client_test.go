@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -382,5 +383,66 @@ func TestNotFoundMessagesNameWhatWasMissing(t *testing.T) {
 	_, err = c.DefaultBranch(ctx, "acme/ghost")
 	if !errors.Is(err, ErrNotFound) || !strings.Contains(err.Error(), "repository acme/ghost not found") {
 		t.Errorf("DefaultBranch 404 error = %v", err)
+	}
+}
+
+// Like a real repository with 133 jobs per run: GitHub answered 502 Bad Gateway
+// for big pages. ListJobs must retry with smaller pages.
+func TestListJobsRetriesWithSmallerPagesOnServerError(t *testing.T) {
+	const total = 45
+	var sizes []string
+	c := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		perPage, _ := strconv.Atoi(r.URL.Query().Get("per_page"))
+		page, _ := strconv.Atoi(r.URL.Query().Get("page"))
+		sizes = append(sizes, r.URL.Query().Get("per_page"))
+		if perPage > 20 {
+			w.WriteHeader(http.StatusBadGateway)
+			return
+		}
+		var jobs []string
+		for id := (page-1)*perPage + 1; id <= min(page*perPage, total); id++ {
+			jobs = append(jobs, fmt.Sprintf(`{"id": %d}`, id))
+		}
+		fmt.Fprintf(w, `{"total_count": %d, "jobs": [%s]}`, total, strings.Join(jobs, ","))
+	})
+
+	jobs, err := c.ListJobs(context.Background(), "acme/app", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(jobs) != total || jobs[0].ID != 1 || jobs[total-1].ID != total {
+		t.Errorf("got %d jobs, want %d in order", len(jobs), total)
+	}
+	if want := "50 20 20 20"; strings.Join(sizes, " ") != want {
+		t.Errorf("per_page sequence = %q, want %q (one failed big page, then 3 small pages)", strings.Join(sizes, " "), want)
+	}
+}
+
+func TestListJobsDoesNotRetryClientErrors(t *testing.T) {
+	requests := 0
+	c := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		requests++
+		w.WriteHeader(http.StatusUnauthorized)
+	})
+	_, err := c.ListJobs(context.Background(), "acme/app", 1)
+	if !errors.Is(err, ErrUnauthorized) {
+		t.Errorf("err = %v, want ErrUnauthorized", err)
+	}
+	if requests != 1 {
+		t.Errorf("made %d requests, want 1: a smaller page cannot fix a bad token", requests)
+	}
+}
+
+func TestListJobsGivesUpAfterSmallestPage(t *testing.T) {
+	requests := 0
+	c := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		requests++
+		w.WriteHeader(http.StatusBadGateway)
+	})
+	if _, err := c.ListJobs(context.Background(), "acme/app", 1); err == nil {
+		t.Fatal("expected an error")
+	}
+	if requests != len(jobPageSizes) {
+		t.Errorf("made %d requests, want %d (one per page size)", requests, len(jobPageSizes))
 	}
 }

@@ -17,10 +17,17 @@ const (
 	defaultBaseURL = "https://api.github.com"
 	maxPerPage     = 100 // GitHub's limit for one page
 
-	// jobsPerPage is smaller because job responses include every step. Runs with
-	// over a hundred jobs made GitHub fail with 502 Bad Gateway at 100 per page.
-	jobsPerPage = 50
 )
+
+// jobPageSizes are tried in order when listing jobs. Job responses include every
+// step, so pages are big: runs with over a hundred jobs made GitHub fail with
+// 502 Bad Gateway even at 50 per page. Smaller pages mean more requests, so
+// they are only used after a server error.
+var jobPageSizes = []int{50, 20}
+
+// errServer marks a 5xx response: GitHub failed, not the request. Unexported:
+// callers only see it as a generic error.
+var errServer = errors.New("GitHub server error")
 
 // Errors callers can check with errors.Is.
 var (
@@ -142,9 +149,22 @@ type listJobsResponse struct {
 
 // ListJobs returns all jobs (with their steps) of the latest attempt of a run.
 func (c *Client) ListJobs(ctx context.Context, repo string, runID int64) ([]Job, error) {
+	var err error
+	for _, size := range jobPageSizes {
+		var jobs []Job
+		jobs, err = c.listJobs(ctx, repo, runID, size)
+		if !errors.Is(err, errServer) {
+			return jobs, err // success, or an error a smaller page will not fix
+		}
+	}
+	return nil, err
+}
+
+// listJobs fetches every page of a run's jobs at the given page size.
+func (c *Client) listJobs(ctx context.Context, repo string, runID int64, perPage int) ([]Job, error) {
 	var all []Job
 	for page := 1; ; page++ {
-		path := fmt.Sprintf("/repos/%s/actions/runs/%d/jobs?per_page=%d&page=%d", repo, runID, jobsPerPage, page)
+		path := fmt.Sprintf("/repos/%s/actions/runs/%d/jobs?per_page=%d&page=%d", repo, runID, perPage, page)
 
 		var body listJobsResponse
 		if err := c.get(ctx, path, &body); err != nil {
@@ -152,7 +172,7 @@ func (c *Client) ListJobs(ctx context.Context, repo string, runID int64) ([]Job,
 		}
 		all = append(all, body.Jobs...)
 
-		if len(body.Jobs) < jobsPerPage || len(all) >= body.TotalCount {
+		if len(body.Jobs) < perPage || len(all) >= body.TotalCount {
 			return all, nil
 		}
 	}
@@ -277,6 +297,9 @@ func statusError(resp *http.Response) error {
 	default:
 		// Read a little of the body for the error message; never the whole thing.
 		snippet, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		if resp.StatusCode >= 500 {
+			return fmt.Errorf("%w: %s: %s", errServer, resp.Status, snippet)
+		}
 		return fmt.Errorf("GitHub returned %s: %s", resp.Status, snippet)
 	}
 }

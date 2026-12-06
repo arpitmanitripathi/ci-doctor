@@ -106,18 +106,8 @@ func run(cmd *cobra.Command, args []string) error {
 	// Run durations come from job timings (see WorkflowRun.Duration).
 	// Progress goes to stderr so it never mixes with the report on stdout.
 	fmt.Fprintf(os.Stderr, "Fetching job timings for %d runs...\n", len(runs))
-	for i := range runs {
-		jobs, err := client.ListJobs(ctx, repo, runs[i].ID)
-		if err != nil {
-			if fatal(ctx, err) {
-				return err
-			}
-			// One broken run should not stop the whole analysis. Without jobs,
-			// its duration is 0 and analysis leaves it out.
-			fmt.Fprintf(os.Stderr, "warning: skipping run #%d: %v\n", runs[i].RunNumber, err)
-			continue
-		}
-		runs[i].Jobs = jobs // index, not a range copy: we must modify the real element
+	if err := fetchJobs(ctx, client, repo, runs); err != nil {
+		return err
 	}
 
 	fmt.Printf("%s · %s · branch %s · %d successful runs\n\n", repo, workflowFlag, branch, len(runs))
@@ -254,12 +244,54 @@ func ran(d time.Duration, missing bool) string {
 	return round(d).String()
 }
 
-// fatal reports whether err affects every request, so continuing is pointless:
-// the user pressed Ctrl+C, the token is bad, or the rate limit is used up.
+// fetchJobs fills in runs[i].Jobs for every run, several runs at a time.
+// A run whose jobs cannot be fetched is skipped with a warning: without jobs its
+// duration is 0, and analysis leaves it out.
+func fetchJobs(ctx context.Context, client *github.Client, repo string, runs []github.WorkflowRun) error {
+	// A derived context: cancelling it stops our requests, not the caller's.
+	jobsCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	errs := make([]error, len(runs))
+	parallel(jobsCtx, len(runs), maxParallel, func(i int) {
+		jobs, err := client.ListJobs(jobsCtx, repo, runs[i].ID)
+		if err != nil {
+			errs[i] = err
+			if stopsEverything(err) {
+				cancel() // a bad token fails every request: stop the rest early
+			}
+			return
+		}
+		runs[i].Jobs = jobs // only this goroutine writes index i
+	})
+
+	if err := ctx.Err(); err != nil {
+		return err // Ctrl+C
+	}
+	// Report the real cause, not the "context canceled" errors it caused in other requests.
+	for _, err := range errs {
+		if stopsEverything(err) {
+			return err
+		}
+	}
+	for i, err := range errs {
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "warning: skipping run #%d: %v\n", runs[i].RunNumber, err)
+		}
+	}
+	return nil
+}
+
+// fatal reports whether err means continuing is pointless: the user pressed
+// Ctrl+C, or the error will hit every request.
 func fatal(ctx context.Context, err error) bool {
-	return ctx.Err() != nil ||
-		errors.Is(err, github.ErrUnauthorized) ||
-		errors.Is(err, github.ErrRateLimited)
+	return ctx.Err() != nil || stopsEverything(err)
+}
+
+// stopsEverything reports whether err will hit every request: the token is bad
+// or the rate limit is used up.
+func stopsEverything(err error) bool {
+	return errors.Is(err, github.ErrUnauthorized) || errors.Is(err, github.ErrRateLimited)
 }
 
 // round drops sub-second noise for display.
