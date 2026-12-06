@@ -43,7 +43,7 @@ Everything is auto-detected where possible:
 | Input    | Source                                                                 |
 |----------|------------------------------------------------------------------------|
 | Token    | `GITHUB_TOKEN`, then `GH_TOKEN`, then `gh auth token`                  |
-| Repo     | `git remote get-url origin` of the current directory                   |
+| Repo     | `git remote get-url origin` of the current directory (github.com only; the URL is never printed, as it can contain a token) |
 | Workflow | the only workflow in the repo, or a list to pick from                  |
 
 Flags override detection: `--repo owner/name`, `--workflow ci.yml`, `--branch`,
@@ -82,7 +82,11 @@ Works for any workflow, any language, using only the GitHub API.
 
    If CI got slower more than once, the most recent jump is reported.
 4. **Step diff.** Compare every job and step between the last fast run and the
-   first slow run, sorted by time added.
+   first slow run, sorted by time added. Jobs and steps are matched by name;
+   repeated names (two steps called `Run npm ci`) are matched by position (1st
+   with 1st, 2nd with 2nd). Skipped jobs and steps count as not run, so a job
+   that starts running shows up as new. Jobs can run in parallel, so per-job
+   increases do not add up to the run's increase.
 
 Known limitation: a slowdown in the newest 1–2 runs cannot be confirmed yet, so
 it is not reported until more runs exist.

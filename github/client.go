@@ -72,7 +72,7 @@ type WorkflowRun struct {
 func (r WorkflowRun) Duration() time.Duration {
 	var first, last time.Time
 	for _, j := range r.Jobs {
-		if !j.ran() {
+		if !j.Ran() {
 			continue
 		}
 		if first.IsZero() || j.StartedAt.Before(first) {
@@ -105,8 +105,8 @@ func (j Job) Duration() time.Duration {
 	return j.CompletedAt.Sub(j.StartedAt)
 }
 
-// ran reports whether the job actually executed (not skipped, has timestamps).
-func (j Job) ran() bool {
+// Ran reports whether the job actually executed (not skipped, has timestamps).
+func (j Job) Ran() bool {
 	return j.Conclusion != "skipped" && !j.StartedAt.IsZero() && !j.CompletedAt.IsZero()
 }
 

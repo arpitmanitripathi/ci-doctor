@@ -8,6 +8,7 @@ import (
 	"os/signal"
 	"regexp"
 	"strings"
+	"text/tabwriter"
 	"time"
 
 	"github.com/arpitmanitripathi/ci-doctor/analyze"
@@ -49,7 +50,7 @@ var rootCmd = &cobra.Command{
 }
 
 func init() {
-	rootCmd.Flags().StringVar(&repoFlag, "repo", "", "repository as owner/name")
+	rootCmd.Flags().StringVar(&repoFlag, "repo", "", "repository as owner/name (default: from the git remote \"origin\")")
 	rootCmd.Flags().StringVar(&workflowFlag, "workflow", "", "workflow file name, e.g. ci.yml")
 	rootCmd.Flags().StringVar(&branchFlag, "branch", "", "branch to analyze (default: the repository's default branch)")
 	rootCmd.Flags().IntVar(&runsFlag, "runs", 30, "number of recent successful runs to analyze")
@@ -59,17 +60,24 @@ func run(cmd *cobra.Command, args []string) error {
 	// Flags parsed fine; from here on, errors are about the run, not the usage.
 	cmd.SilenceUsage = true
 
-	if repoFlag == "" || workflowFlag == "" {
-		return errors.New("--repo and --workflow are required (auto-detection comes later)")
-	}
-	if !validRepo(repoFlag) {
-		return fmt.Errorf("--repo must look like owner/name, got %q", repoFlag)
+	if workflowFlag == "" {
+		return errors.New("--workflow is required, e.g. --workflow ci.yml (auto-detection comes later)")
 	}
 	if runsFlag < 1 {
 		return errors.New("--runs must be at least 1")
 	}
 
 	ctx := cmd.Context()
+
+	repo := repoFlag
+	if repo == "" {
+		var err error
+		if repo, err = detectRepo(ctx); err != nil {
+			return err
+		}
+	} else if !validRepo(repo) {
+		return fmt.Errorf("--repo must look like owner/name, got %q", repo)
+	}
 
 	token, err := resolveToken(ctx)
 	if err != nil {
@@ -79,13 +87,13 @@ func run(cmd *cobra.Command, args []string) error {
 
 	branch := branchFlag
 	if branch == "" {
-		branch, err = client.DefaultBranch(ctx, repoFlag)
+		branch, err = client.DefaultBranch(ctx, repo)
 		if err != nil {
 			return err
 		}
 	}
 
-	runs, err := client.ListRuns(ctx, repoFlag, workflowFlag, github.ListRunsOptions{
+	runs, err := client.ListRuns(ctx, repo, workflowFlag, github.ListRunsOptions{
 		Branch: branch,
 		Status: "success",
 		Limit:  runsFlag,
@@ -98,7 +106,7 @@ func run(cmd *cobra.Command, args []string) error {
 	// Progress goes to stderr so it never mixes with the report on stdout.
 	fmt.Fprintf(os.Stderr, "Fetching job timings for %d runs...\n", len(runs))
 	for i := range runs {
-		jobs, err := client.ListJobs(ctx, repoFlag, runs[i].ID)
+		jobs, err := client.ListJobs(ctx, repo, runs[i].ID)
 		if err != nil {
 			if fatal(ctx, err) {
 				return err
@@ -111,7 +119,7 @@ func run(cmd *cobra.Command, args []string) error {
 		runs[i].Jobs = jobs // index, not a range copy: we must modify the real element
 	}
 
-	fmt.Printf("%s · %s · branch %s · %d successful runs\n\n", repoFlag, workflowFlag, branch, len(runs))
+	fmt.Printf("%s · %s · branch %s · %d successful runs\n\n", repo, workflowFlag, branch, len(runs))
 	if len(runs) == 0 {
 		fmt.Println("No successful runs found on this branch.")
 		return nil
@@ -132,7 +140,76 @@ func run(cmd *cobra.Command, args []string) error {
 		round(reg.Baseline), round(reg.After), round(reg.Increase()))
 	fmt.Printf("  Last fast run:  #%-6d %s\n", reg.Fast.RunNumber, reg.Fast.HTMLURL)
 	fmt.Printf("  First slow run: #%-6d %s\n", reg.Slow.RunNumber, reg.Slow.HTMLURL)
+
+	printDiff(analyze.DiffRuns(reg.Fast, reg.Slow), reg.Fast.RunNumber, reg.Slow.RunNumber)
 	return nil
+}
+
+// How much of the step diff to show. Big workflows have 100+ jobs; the top few
+// changes are what matter.
+const (
+	maxJobs  = 5
+	maxSteps = 3
+)
+
+// printDiff shows the jobs and steps that added the most time.
+func printDiff(diff []analyze.JobDiff, fastNum, slowNum int) {
+	fmt.Printf("\nWHERE the time went (run #%d → #%d)\n", fastNum, slowNum)
+	fmt.Println("  Jobs can run in parallel, so these times do not add up to the run's increase.")
+
+	// tabwriter lines up columns: cells are separated by \t, and it pads each
+	// column to its widest cell when Flush is called.
+	w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
+	shown := 0
+	for _, j := range diff {
+		if j.Delta() <= 0 || shown == maxJobs {
+			break // sorted largest first, so everything after this added no time
+		}
+		shown++
+		fmt.Fprintf(w, "  %s\t%s\n", label(j.Timing), change(j.Timing))
+		for i, s := range j.Steps {
+			if i == maxSteps || s.Delta() < time.Second {
+				break
+			}
+			fmt.Fprintf(w, "    %s\t%s\n", label(s), change(s))
+		}
+	}
+	w.Flush()
+
+	if shown == 0 {
+		fmt.Println("  No job got slower. The time may have gone to waiting for runners.")
+	}
+}
+
+func label(t analyze.Timing) string {
+	switch {
+	case t.New:
+		return t.Name + " (new)"
+	case t.Gone:
+		return t.Name + " (removed)"
+	}
+	return t.Name
+}
+
+// change formats "fast → slow  +delta" as three tab-separated columns.
+func change(t analyze.Timing) string {
+	return fmt.Sprintf("%s\t→ %s\t%s", ran(t.Fast, t.New), ran(t.Slow, t.Gone), signed(t.Delta()))
+}
+
+// signed shows a duration with an explicit sign: +16m0s or -1m0s.
+func signed(d time.Duration) string {
+	if d < 0 {
+		return round(d).String() // String already adds the minus
+	}
+	return "+" + round(d).String()
+}
+
+// ran shows "–" for a job or step that did not run in that run.
+func ran(d time.Duration, missing bool) string {
+	if missing {
+		return "–"
+	}
+	return round(d).String()
 }
 
 // fatal reports whether err affects every request, so continuing is pointless:
