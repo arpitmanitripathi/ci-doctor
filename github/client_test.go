@@ -446,3 +446,22 @@ func TestListJobsGivesUpAfterSmallestPage(t *testing.T) {
 		t.Errorf("made %d requests, want %d (one per page size)", requests, len(jobPageSizes))
 	}
 }
+
+func TestStepRan(t *testing.T) {
+	at := time.Date(2026, 11, 20, 10, 0, 0, 0, time.UTC)
+	tests := []struct {
+		name string
+		step Step
+		want bool
+	}{
+		{"ran", Step{Conclusion: "success", StartedAt: at, CompletedAt: at.Add(time.Second)}, true},
+		{"failed still ran", Step{Conclusion: "failure", StartedAt: at, CompletedAt: at}, true},
+		{"skipped", Step{Conclusion: "skipped", StartedAt: at, CompletedAt: at}, false},
+		{"no timestamps", Step{Conclusion: "success"}, false},
+	}
+	for _, tt := range tests {
+		if got := tt.step.Ran(); got != tt.want {
+			t.Errorf("%s: Ran() = %v, want %v", tt.name, got, tt.want)
+		}
+	}
+}

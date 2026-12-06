@@ -1,6 +1,10 @@
 package cmd
 
-import "testing"
+import (
+	"io"
+	"strings"
+	"testing"
+)
 
 func TestValidRepo(t *testing.T) {
 	tests := []struct {
@@ -32,6 +36,17 @@ func TestValidRepo(t *testing.T) {
 	for _, tt := range tests {
 		if got := validRepo(tt.input); got != tt.want {
 			t.Errorf("validRepo(%q) = %v, want %v", tt.input, got, tt.want)
+		}
+	}
+}
+
+func TestRunsFlagIsCapped(t *testing.T) {
+	for _, runs := range []string{"0", "201", "100000"} {
+		rootCmd.SetArgs([]string{"--workflow", "ci.yml", "--repo", "acme/app", "--runs", runs})
+		rootCmd.SetErr(io.Discard) // cobra prints "Error: ..." here; keep test output clean
+		err := rootCmd.Execute()
+		if err == nil || !strings.Contains(err.Error(), "between 1 and 200") {
+			t.Errorf("--runs %s: err = %v, want the range error before any request", runs, err)
 		}
 	}
 }

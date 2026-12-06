@@ -141,6 +141,11 @@ func (s Step) Duration() time.Duration {
 	return s.CompletedAt.Sub(s.StartedAt)
 }
 
+// Ran reports whether the step actually executed (not skipped, has timestamps).
+func (s Step) Ran() bool {
+	return s.Conclusion != "skipped" && !s.StartedAt.IsZero() && !s.CompletedAt.IsZero()
+}
+
 // listJobsResponse matches the top level of the jobs API response.
 type listJobsResponse struct {
 	TotalCount int   `json:"total_count"`

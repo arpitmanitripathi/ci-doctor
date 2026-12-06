@@ -32,7 +32,7 @@ func parallel(ctx context.Context, n, limit int, fn func(i int)) {
 		// Since Go 1.22 each loop iteration has its own i, so every goroutine sees
 		// its own value.
 		wg.Go(func() {
-			defer func() { <-slots }() // free the slot, even if fn panics
+			defer func() { <-slots }() // free the slot when fn returns
 			fn(i)
 		})
 	}

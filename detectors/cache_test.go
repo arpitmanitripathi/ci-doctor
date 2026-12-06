@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/arpitmanitripathi/ci-doctor/github"
 )
@@ -169,5 +170,17 @@ func TestQuoteShortensLongLines(t *testing.T) {
 	}
 	if q := quote("  short  "); q != "short" {
 		t.Errorf("quote = %q, want trimmed", q)
+	}
+}
+
+func TestQuoteNeverCutsACharacterInHalf(t *testing.T) {
+	// "é" is 2 bytes. 159 x's put byte 160 inside the é.
+	line := strings.Repeat("x", 159) + "é" + strings.Repeat("y", 50)
+	q := quote(line)
+	if !utf8.ValidString(q) {
+		t.Errorf("quote produced invalid UTF-8: %q", q[len(q)-8:])
+	}
+	if want := strings.Repeat("x", 159) + "…"; q != want {
+		t.Errorf("quote = %q…, want it to stop before the é", q[150:])
 	}
 }

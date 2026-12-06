@@ -70,7 +70,8 @@ func longestWait(jobs []github.Job) time.Duration {
 	return longest
 }
 
-// ranJobs drops skipped jobs: they never waited for a runner.
+// ranJobs drops skipped jobs (they never waited for a runner) and jobs
+// without a queued time.
 // It returns a new slice, so sorting it does not reorder the run's jobs.
 func ranJobs(jobs []github.Job) []github.Job {
 	var out []github.Job

@@ -47,7 +47,8 @@ Everything is auto-detected where possible:
 | Workflow | the only workflow in the repo, or a list to pick from                  |
 
 Flags override detection: `--repo owner/name`, `--workflow ci.yml`, `--branch`,
-`--runs`, `--json`.
+`--runs` (1–200, default 30; each run costs API requests, and the limit is
+5,000 an hour), `--json`.
 
 ## How it works
 

@@ -41,20 +41,20 @@ func DiffRuns(fast, slow github.WorkflowRun) []JobDiff {
 	slowJobs := ranJobs(slow.Jobs)
 
 	var out []JobDiff
-	for _, p := range match(jobNames(fastJobs), jobNames(slowJobs)) {
+	for _, p := range Match(jobNames(fastJobs), jobNames(slowJobs)) {
 		var d JobDiff
 		var fastSteps, slowSteps []github.Step
-		if p.fast >= 0 {
-			j := fastJobs[p.fast]
+		if p.Fast >= 0 {
+			j := fastJobs[p.Fast]
 			d.Name, d.Fast, fastSteps = j.Name, j.Duration(), j.Steps
 			d.FastJob = j
 		}
-		if p.slow >= 0 {
-			j := slowJobs[p.slow]
+		if p.Slow >= 0 {
+			j := slowJobs[p.Slow]
 			d.Name, d.Slow, slowSteps = j.Name, j.Duration(), j.Steps
 			d.SlowJob = j
 		}
-		d.New, d.Gone = p.fast < 0, p.slow < 0
+		d.New, d.Gone = p.Fast < 0, p.Slow < 0
 		d.Steps = diffSteps(fastSteps, slowSteps)
 		out = append(out, d)
 	}
@@ -67,15 +67,15 @@ func diffSteps(fast, slow []github.Step) []Timing {
 	fast, slow = ranSteps(fast), ranSteps(slow)
 
 	var out []Timing
-	for _, p := range match(stepNames(fast), stepNames(slow)) {
+	for _, p := range Match(stepNames(fast), stepNames(slow)) {
 		var t Timing
-		if p.fast >= 0 {
-			t.Name, t.Fast = fast[p.fast].Name, fast[p.fast].Duration()
+		if p.Fast >= 0 {
+			t.Name, t.Fast = fast[p.Fast].Name, fast[p.Fast].Duration()
 		}
-		if p.slow >= 0 {
-			t.Name, t.Slow = slow[p.slow].Name, slow[p.slow].Duration()
+		if p.Slow >= 0 {
+			t.Name, t.Slow = slow[p.Slow].Name, slow[p.Slow].Duration()
 		}
-		t.New, t.Gone = p.fast < 0, p.slow < 0
+		t.New, t.Gone = p.Fast < 0, p.Slow < 0
 		out = append(out, t)
 	}
 	slices.SortStableFunc(out, byDelta)
@@ -88,16 +88,16 @@ func byDelta(a, b Timing) int {
 	return cmp.Compare(b.Delta(), a.Delta())
 }
 
-// pair holds the positions of the same item in the fast and slow lists.
+// Pair holds the positions of the same item in the fast and slow lists.
 // -1 means the item is missing from that list.
-type pair struct{ fast, slow int }
+type Pair struct{ Fast, Slow int }
 
-// match pairs up items with the same name, keeping the slow run's order, then
+// Match pairs up items with the same name, keeping the slow run's order, then
 // appends items that exist only in the fast run.
 //
 // Names can repeat inside a job (two steps both called "Run npm ci"), so the
 // n-th "Run npm ci" in one run is matched with the n-th in the other.
-func match(fast, slow []string) []pair {
+func Match(fast, slow []string) []Pair {
 	fastKeys, slowKeys := occurrenceKeys(fast), occurrenceKeys(slow)
 
 	fastIndex := make(map[string]int, len(fast)) // key → position in fast
@@ -105,20 +105,20 @@ func match(fast, slow []string) []pair {
 		fastIndex[k] = i
 	}
 
-	var out []pair
+	var out []Pair
 	used := make(map[string]bool, len(slow))
 	for i, k := range slowKeys {
 		f, ok := fastIndex[k] // comma-ok: was this key in the fast run at all?
 		if !ok {
 			f = -1
 		}
-		out = append(out, pair{fast: f, slow: i})
+		out = append(out, Pair{Fast: f, Slow: i})
 		used[k] = true
 	}
 	// Loop over the slice, not the map: map order is random, slice order is not.
 	for i, k := range fastKeys {
 		if !used[k] {
-			out = append(out, pair{fast: i, slow: -1})
+			out = append(out, Pair{Fast: i, Slow: -1})
 		}
 	}
 	return out
@@ -148,7 +148,7 @@ func ranJobs(jobs []github.Job) []github.Job {
 func ranSteps(steps []github.Step) []github.Step {
 	var out []github.Step
 	for _, s := range steps {
-		if s.Conclusion != "skipped" && !s.StartedAt.IsZero() && !s.CompletedAt.IsZero() {
+		if s.Ran() {
 			out = append(out, s)
 		}
 	}

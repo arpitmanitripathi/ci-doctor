@@ -179,7 +179,7 @@ func parseLogLine(line string) (t time.Time, text string, ok bool) {
 func ranSteps(steps []Step) []Step {
 	var out []Step
 	for _, s := range steps {
-		if s.Conclusion != "skipped" && !s.StartedAt.IsZero() && !s.CompletedAt.IsZero() {
+		if s.Ran() {
 			out = append(out, s)
 		}
 	}

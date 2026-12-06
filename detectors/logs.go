@@ -1,9 +1,10 @@
 package detectors
 
 import (
-	"strconv"
 	"strings"
+	"unicode/utf8"
 
+	"github.com/arpitmanitripathi/ci-doctor/analyze"
 	"github.com/arpitmanitripathi/ci-doctor/github"
 )
 
@@ -19,36 +20,24 @@ type stepPair struct {
 	Fast, Slow github.Step
 }
 
-// pairSteps matches the steps of the fast and slow job by name. Steps can share
-// a name (two "Run actions/cache@v4"), so the n-th step with a name is matched
-// with the n-th step with that name. Steps found in only one run are left out.
+// pairSteps matches the steps of the fast and slow job by name, the same way
+// the step diff does (see analyze.Match). Steps found in only one run are left out.
 func pairSteps(fast, slow github.Job) []stepPair {
-	byKey := make(map[string]github.Step)
-	for key, s := range keyed(fast.Steps) {
-		byKey[key] = s
-	}
 	var out []stepPair
-	for key, s := range keyed(slow.Steps) {
-		if f, ok := byKey[key]; ok {
-			out = append(out, stepPair{Fast: f, Slow: s})
+	for _, p := range analyze.Match(stepNames(fast.Steps), stepNames(slow.Steps)) {
+		if p.Fast >= 0 && p.Slow >= 0 {
+			out = append(out, stepPair{Fast: fast.Steps[p.Fast], Slow: slow.Steps[p.Slow]})
 		}
 	}
 	return out
 }
 
-// keyed yields each step with a unique key: "Run tests#1", "Run tests#2".
-// It is an iterator (Go 1.23+): "for key, s := range keyed(steps)" calls the
-// loop body once per step, in order.
-func keyed(steps []github.Step) func(yield func(string, github.Step) bool) {
-	return func(yield func(string, github.Step) bool) {
-		seen := make(map[string]int)
-		for _, s := range steps {
-			seen[s.Name]++
-			if !yield(s.Name+"#"+strconv.Itoa(seen[s.Name]), s) {
-				return
-			}
-		}
+func stepNames(steps []github.Step) []string {
+	names := make([]string, len(steps))
+	for i, s := range steps {
+		names[i] = s.Name
 	}
+	return names
 }
 
 // maxQuote caps how much of a log line a finding quotes. CI logs can contain
@@ -57,8 +46,14 @@ const maxQuote = 160
 
 func quote(line string) string {
 	line = strings.TrimSpace(line)
-	if len(line) > maxQuote {
-		return line[:maxQuote] + "…"
+	if len(line) <= maxQuote {
+		return line
 	}
-	return line
+	// Cut at maxQuote bytes, then step back to the start of a character:
+	// cutting inside a multi-byte character (é, 日, 🙂) would print garbage.
+	cut := maxQuote
+	for cut > 0 && !utf8.RuneStart(line[cut]) {
+		cut--
+	}
+	return line[:cut] + "…"
 }

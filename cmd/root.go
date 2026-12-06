@@ -1,7 +1,6 @@
 package cmd
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -9,8 +8,6 @@ import (
 	"os/signal"
 	"regexp"
 	"strings"
-	"text/tabwriter"
-	"time"
 
 	"github.com/arpitmanitripathi/ci-doctor/analyze"
 	"github.com/arpitmanitripathi/ci-doctor/detectors"
@@ -19,6 +16,10 @@ import (
 )
 
 var version = "dev"
+
+// maxRuns caps --runs. Every run needs its own request for job timings, so a
+// huge number would use up the hourly API limit (5,000 requests).
+const maxRuns = 200
 
 // Flag values, filled in by cobra before RunE runs.
 var (
@@ -65,8 +66,9 @@ func run(cmd *cobra.Command, args []string) error {
 	if workflowFlag == "" {
 		return errors.New("--workflow is required, e.g. --workflow ci.yml (auto-detection comes later)")
 	}
-	if runsFlag < 1 {
-		return errors.New("--runs must be at least 1")
+	if runsFlag < 1 || runsFlag > maxRuns {
+		// Each run costs at least one API request, and the limit is 5,000 an hour.
+		return fmt.Errorf("--runs must be between 1 and %d", maxRuns)
 	}
 
 	ctx := cmd.Context()
@@ -145,229 +147,8 @@ func run(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
-	printFindings(findings, reg)
+	printFindings(findings, reg, len(logs) > 0)
 	return nil
-}
-
-// runDetectors runs every detector. A detector that fails is reported and
-// skipped, so one failed download does not hide what the others found.
-func runDetectors(ctx context.Context, in detectors.Input) ([]detectors.Finding, error) {
-	var all []detectors.Finding
-	for _, d := range detectors.All() {
-		found, err := d.Detect(ctx, in)
-		if err != nil {
-			if fatal(ctx, err) {
-				return nil, err
-			}
-			fmt.Fprintf(os.Stderr, "warning: %s check failed: %v\n", d.Name(), err)
-			continue
-		}
-		all = append(all, found...) // "..." passes each element, like Python's *list
-	}
-	return all, nil
-}
-
-func printFindings(findings []detectors.Finding, reg analyze.Regression) {
-	fmt.Println("\nWHAT changed")
-	if len(findings) == 0 {
-		// Never guess. Say so, and point to the two runs to compare by hand.
-		fmt.Println("  No known cause found. Compare the two runs:")
-		fmt.Printf("    fast: %s\n    slow: %s\n", reg.Fast.HTMLURL, reg.Slow.HTMLURL)
-		return
-	}
-	for _, f := range findings {
-		fmt.Printf("  [%s] %s\n", f.Detector, f.Summary)
-		for _, e := range f.Evidence {
-			fmt.Printf("    - %s\n", e)
-		}
-		fmt.Printf("    Fix: %s\n", f.Fix)
-	}
-}
-
-// How much of the step diff to show. Big workflows have 100+ jobs; the top few
-// changes are what matter.
-const (
-	maxJobs  = 5
-	maxSteps = 3
-)
-
-// printDiff shows the jobs and steps that added the most time.
-func printDiff(diff []analyze.JobDiff, fastNum, slowNum int) {
-	fmt.Printf("\nWHERE the time went (run #%d → #%d)\n", fastNum, slowNum)
-	fmt.Println("  Jobs can run in parallel, so these times do not add up to the run's increase.")
-
-	// tabwriter lines up columns: cells are separated by \t, and it pads each
-	// column to its widest cell when Flush is called.
-	w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
-	shown := 0
-	for _, j := range diff {
-		if j.Delta() <= 0 || shown == maxJobs {
-			break // sorted largest first, so everything after this added no time
-		}
-		shown++
-		fmt.Fprintf(w, "  %s\t%s\n", label(j.Timing), change(j.Timing))
-		for i, s := range j.Steps {
-			if i == maxSteps || s.Delta() < time.Second {
-				break
-			}
-			fmt.Fprintf(w, "    %s\t%s\n", label(s), change(s))
-		}
-	}
-	w.Flush()
-
-	if shown == 0 {
-		fmt.Println("  No job got slower. The time may have gone to waiting for runners.")
-	}
-}
-
-func label(t analyze.Timing) string {
-	switch {
-	case t.New:
-		return t.Name + " (new)"
-	case t.Gone:
-		return t.Name + " (removed)"
-	}
-	return t.Name
-}
-
-// change formats "fast → slow  +delta" as three tab-separated columns.
-func change(t analyze.Timing) string {
-	return fmt.Sprintf("%s\t→ %s\t%s", ran(t.Fast, t.New), ran(t.Slow, t.Gone), signed(t.Delta()))
-}
-
-// signed shows a duration with an explicit sign: +16m0s or -1m0s.
-func signed(d time.Duration) string {
-	if d < 0 {
-		return round(d).String() // String already adds the minus
-	}
-	return "+" + round(d).String()
-}
-
-// ran shows "–" for a job or step that did not run in that run.
-func ran(d time.Duration, missing bool) string {
-	if missing {
-		return "–"
-	}
-	return round(d).String()
-}
-
-// maxLogJobs is how many of the most slowed-down jobs get their logs checked.
-// Each one means two downloads (fast and slow run) of up to 25 MB.
-const maxLogJobs = 3
-
-// fetchLogs downloads the logs of the jobs that slowed down most, in both runs.
-// Jobs whose logs cannot be downloaded are left out with a warning.
-func fetchLogs(ctx context.Context, client *github.Client, repo string, diff []analyze.JobDiff) ([]detectors.JobLogs, error) {
-	var picked []analyze.JobDiff
-	for _, d := range diff { // sorted by time added, largest first
-		if len(picked) == maxLogJobs || d.Delta() <= 0 {
-			break
-		}
-		if !d.New && !d.Gone { // a log to compare needs the job in both runs
-			picked = append(picked, d)
-		}
-	}
-	if len(picked) == 0 {
-		return nil, nil
-	}
-
-	fmt.Fprintf(os.Stderr, "Downloading logs of %d jobs...\n", len(picked))
-	// Index 2i is job i in the fast run, 2i+1 the same job in the slow run.
-	texts := make([]string, 2*len(picked))
-	errs := make([]error, 2*len(picked))
-	parallel(ctx, len(texts), maxParallel, func(i int) {
-		job := picked[i/2].FastJob
-		if i%2 == 1 {
-			job = picked[i/2].SlowJob
-		}
-		texts[i], errs[i] = client.JobLog(ctx, repo, job.ID)
-	})
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-
-	var logs []detectors.JobLogs
-	expired := false
-	for i, d := range picked {
-		fastErr, slowErr := errs[2*i], errs[2*i+1]
-		if err := cmp.Or(fastErr, slowErr); err != nil { // the first non-nil error
-			if stopsEverything(err) {
-				return nil, err
-			}
-			if errors.Is(err, github.ErrNotFound) {
-				expired = true
-			} else {
-				fmt.Fprintf(os.Stderr, "warning: skipping logs of job %q: %v\n", d.Name, err)
-			}
-			continue
-		}
-		logs = append(logs, detectors.JobLogs{
-			Fast:    d.FastJob,
-			Slow:    d.SlowJob,
-			FastLog: github.SplitLog(texts[2*i], d.FastJob.Steps),
-			SlowLog: github.SplitLog(texts[2*i+1], d.SlowJob.Steps),
-		})
-	}
-	if expired {
-		fmt.Fprintln(os.Stderr, "note: some logs are no longer available (GitHub deletes them after the "+
-			"repository's retention period, 90 days by default), so checks that read logs were skipped for those jobs.")
-	}
-	return logs, nil
-}
-
-// fetchJobs fills in runs[i].Jobs for every run, several runs at a time.
-// A run whose jobs cannot be fetched is skipped with a warning: without jobs its
-// duration is 0, and analysis leaves it out.
-func fetchJobs(ctx context.Context, client *github.Client, repo string, runs []github.WorkflowRun) error {
-	// A derived context: cancelling it stops our requests, not the caller's.
-	jobsCtx, cancel := context.WithCancel(ctx)
-	defer cancel()
-
-	errs := make([]error, len(runs))
-	parallel(jobsCtx, len(runs), maxParallel, func(i int) {
-		jobs, err := client.ListJobs(jobsCtx, repo, runs[i].ID)
-		if err != nil {
-			errs[i] = err
-			if stopsEverything(err) {
-				cancel() // a bad token fails every request: stop the rest early
-			}
-			return
-		}
-		runs[i].Jobs = jobs // only this goroutine writes index i
-	})
-
-	if err := ctx.Err(); err != nil {
-		return err // Ctrl+C
-	}
-	// Report the real cause, not the "context canceled" errors it caused in other requests.
-	for _, err := range errs {
-		if stopsEverything(err) {
-			return err
-		}
-	}
-	for i, err := range errs {
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "warning: skipping run #%d: %v\n", runs[i].RunNumber, err)
-		}
-	}
-	return nil
-}
-
-// fatal reports whether err means continuing is pointless: the user pressed
-// Ctrl+C, or the error will hit every request.
-func fatal(ctx context.Context, err error) bool {
-	return ctx.Err() != nil || stopsEverything(err)
-}
-
-// stopsEverything reports whether err will hit every request: the token is bad
-// or the rate limit is used up.
-func stopsEverything(err error) bool {
-	return errors.Is(err, github.ErrUnauthorized) || errors.Is(err, github.ErrRateLimited)
-}
-
-// round drops sub-second noise for display.
-func round(d time.Duration) time.Duration {
-	return d.Round(time.Second)
 }
 
 // Execute runs the CLI. Ctrl+C cancels the context, which aborts any request in flight.
