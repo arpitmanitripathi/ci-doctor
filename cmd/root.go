@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/arpitmanitripathi/ci-doctor/analyze"
+	"github.com/arpitmanitripathi/ci-doctor/detectors"
 	"github.com/arpitmanitripathi/ci-doctor/github"
 	"github.com/spf13/cobra"
 )
@@ -142,7 +143,48 @@ func run(cmd *cobra.Command, args []string) error {
 	fmt.Printf("  First slow run: #%-6d %s\n", reg.Slow.RunNumber, reg.Slow.HTMLURL)
 
 	printDiff(analyze.DiffRuns(reg.Fast, reg.Slow), reg.Fast.RunNumber, reg.Slow.RunNumber)
+
+	findings, err := runDetectors(ctx, detectors.Input{Repo: repo, Fast: reg.Fast, Slow: reg.Slow})
+	if err != nil {
+		return err
+	}
+	printFindings(findings, reg)
 	return nil
+}
+
+// runDetectors runs every detector. A detector that fails is reported and
+// skipped, so one failed download does not hide what the others found.
+func runDetectors(ctx context.Context, in detectors.Input) ([]detectors.Finding, error) {
+	var all []detectors.Finding
+	for _, d := range detectors.All() {
+		found, err := d.Detect(ctx, in)
+		if err != nil {
+			if fatal(ctx, err) {
+				return nil, err
+			}
+			fmt.Fprintf(os.Stderr, "warning: %s check failed: %v\n", d.Name(), err)
+			continue
+		}
+		all = append(all, found...) // "..." passes each element, like Python's *list
+	}
+	return all, nil
+}
+
+func printFindings(findings []detectors.Finding, reg analyze.Regression) {
+	fmt.Println("\nWHAT changed")
+	if len(findings) == 0 {
+		// Never guess. Say so, and point to the two runs to compare by hand.
+		fmt.Println("  No known cause found. Compare the two runs:")
+		fmt.Printf("    fast: %s\n    slow: %s\n", reg.Fast.HTMLURL, reg.Slow.HTMLURL)
+		return
+	}
+	for _, f := range findings {
+		fmt.Printf("  [%s] %s\n", f.Detector, f.Summary)
+		for _, e := range f.Evidence {
+			fmt.Printf("    - %s\n", e)
+		}
+		fmt.Printf("    Fix: %s\n", f.Fix)
+	}
 }
 
 // How much of the step diff to show. Big workflows have 100+ jobs; the top few

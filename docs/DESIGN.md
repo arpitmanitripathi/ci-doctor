@@ -88,8 +88,14 @@ Works for any workflow, any language, using only the GitHub API.
    that starts running shows up as new. Jobs can run in parallel, so per-job
    increases do not add up to the run's increase.
 
-Known limitation: a slowdown in the newest 1–2 runs cannot be confirmed yet, so
-it is not reported until more runs exist.
+Known limitations:
+
+- A slowdown in the newest 1–2 runs cannot be confirmed yet, so it is not
+  reported until more runs exist.
+- Run duration starts when the first job starts, so waiting for a runner
+  *before* the first job is not counted. Waits of later jobs (`needs:` chains,
+  large matrices) are. A slowdown made only of a longer first wait is not
+  detected.
 
 ### Layer 2 — detectors
 
@@ -106,6 +112,11 @@ All detectors implement one interface, so adding a cause means adding a file.
 
 If no detector explains a slowdown, the report says so and links both runs.
 It never guesses.
+
+Queue time compares the **longest** wait in each run, not the sum: jobs wait in
+parallel, so ten jobs each waiting one minute at once cost one minute. It
+reports when the longest wait grew by at least 1 minute and at least doubled.
+On GitHub-hosted runners normal waits are a few seconds.
 
 ## Non-goals (v1)
 
