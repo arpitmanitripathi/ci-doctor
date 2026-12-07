@@ -2,7 +2,9 @@
 package analyze
 
 import (
+	"regexp"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/arpitmanitripathi/ci-doctor/github"
@@ -45,8 +47,22 @@ func FindRegression(runs []github.WorkflowRun) (reg Regression, ok bool) {
 		durations[i] = r.Duration()
 	}
 
+	matchers := make(jobMatchers)
 	for i := baselineWindow; i+confirmRuns < len(sorted); i++ {
-		baseline := Median(durations[i-baselineWindow : i])
+		// Compare like with like: the baseline is the last runs that did at
+		// least the work run i did. Without enough of them, there is no verdict.
+		var base []time.Duration
+		last := -1 // the most recent comparable run: the "last fast run"
+		for k := i - 1; k >= 0 && len(base) < baselineWindow; k-- {
+			if matchers.covers(sorted[k], sorted[i]) {
+				base = append(base, durations[k])
+				last = max(last, k)
+			}
+		}
+		if len(base) < baselineWindow {
+			continue
+		}
+		baseline := Median(base)
 		if !isSlow(durations[i], baseline) {
 			continue
 		}
@@ -55,7 +71,7 @@ func FindRegression(runs []github.WorkflowRun) (reg Regression, ok bool) {
 		}
 
 		reg = Regression{
-			Fast:     sorted[i-1],
+			Fast:     sorted[last],
 			Slow:     sorted[i],
 			Baseline: baseline,
 			After:    Median(durations[i : i+1+confirmRuns]),
@@ -110,54 +126,87 @@ type Summary struct {
 //   - at least one job ran (runs where every job was skipped would drag the median down);
 //   - first attempt only. "Re-run failed jobs" keeps the passed jobs of attempt 1,
 //     so a re-run spans both attempts, sometimes many hours apart;
-//   - not partial: a run that ran fewer jobs than usual because some were
-//     skipped, typically by a path filter ("only docs changed, skip the tests").
-//     It did less work, so it is not comparable. Found on a real repository:
-//     five docs-only runs in a row made the next normal run look like a
-//     regression. Runs with fewer jobs and nothing skipped are kept: jobs were
-//     removed from the workflow, which is a real change. So are runs with more
-//     jobs: added jobs can be the cause of a slowdown.
+//   - not partial: a run that skipped a job most runs ran, typically because a
+//     path filter decided only docs changed. It did less work, so it is not
+//     comparable. Found on real repositories: a few docs-only runs in a row
+//     became the baseline, and the next normal run looked like a regression.
+//     Runs where jobs were added or removed are kept (nothing was skipped):
+//     that is a real change, and can be the cause of a slowdown.
 func measured(runs []github.WorkflowRun) (kept []github.WorkflowRun, partial int) {
 	for _, r := range runs {
 		if r.RunAttempt <= 1 && r.Duration() > 0 {
 			kept = append(kept, r)
 		}
 	}
-	usual := usualJobCount(kept)
+	usual := usualJobs(kept)
 	before := len(kept)
 	kept = slices.DeleteFunc(kept, func(r github.WorkflowRun) bool {
-		ran, skipped := jobCounts(r)
-		return ran < usual && skipped > 0
+		return slices.ContainsFunc(r.Jobs, func(j github.Job) bool {
+			return j.Conclusion == "skipped" && usual(j.Name)
+		})
 	})
 	return kept, before - len(kept)
 }
 
-// usualJobCount is the most common number of jobs that ran, the larger one on a tie.
-func usualJobCount(runs []github.WorkflowRun) int {
-	freq := make(map[int]int)
-	usual := 0
-	for _, r := range runs {
-		ran, _ := jobCounts(r)
-		freq[ran]++
-		if freq[ran] > freq[usual] || freq[ran] == freq[usual] && ran > usual {
-			usual = ran
+// usualJobs returns a function that reports whether a job with this name ran
+// in more than half of runs.
+func usualJobs(runs []github.WorkflowRun) func(name string) bool {
+	matchers := make(jobMatchers)
+	cache := make(map[string]bool)
+	return func(name string) bool { // a closure: it keeps runs, matchers and cache
+		if v, ok := cache[name]; ok {
+			return v
 		}
+		ranIn := 0
+		for _, r := range runs {
+			if matchers.ran(r, name) {
+				ranIn++
+			}
+		}
+		cache[name] = ranIn*2 > len(runs)
+		return cache[name]
 	}
-	return usual
 }
 
-// jobCounts returns how many jobs of r ran and how many were skipped.
-func jobCounts(r github.WorkflowRun) (ran, skipped int) {
-	for _, j := range r.Jobs {
-		switch {
-		case j.Ran():
-			ran++
-		case j.Conclusion == "skipped":
-			skipped++
-		}
+// jobMatchers caches one matcher per skipped job name.
+//
+// A skipped matrix job appears once, with its name not expanded:
+// "test (${{ matrix.os }})". Each ${{ }} then matches any text, so it matches
+// "test (ubuntu-latest)" in runs where the matrix ran.
+type jobMatchers map[string]func(string) bool
+
+func (m jobMatchers) get(name string) func(string) bool {
+	if f, ok := m[name]; ok {
+		return f
 	}
-	return ran, skipped
+	f := func(n string) bool { return n == name }
+	if parts := expression.Split(name, -1); len(parts) > 1 {
+		for i, p := range parts {
+			parts[i] = regexp.QuoteMeta(p)
+		}
+		f = regexp.MustCompile("^" + strings.Join(parts, ".+") + "$").MatchString
+	}
+	m[name] = f
+	return f
 }
+
+// ran reports whether a job matching name ran in r.
+func (m jobMatchers) ran(r github.WorkflowRun, name string) bool {
+	match := m.get(name)
+	return slices.ContainsFunc(r.Jobs, func(j github.Job) bool { return j.Ran() && match(j.Name) })
+}
+
+// covers reports whether run b did at least the work of run s: b skipped no
+// job that ran in s. Jobs missing from b (added later) do not count: they
+// were not skipped, the workflow changed.
+func (m jobMatchers) covers(b, s github.WorkflowRun) bool {
+	return !slices.ContainsFunc(b.Jobs, func(j github.Job) bool {
+		return j.Conclusion == "skipped" && m.ran(s, j.Name)
+	})
+}
+
+// expression matches a GitHub Actions expression such as ${{ matrix.os }}.
+var expression = regexp.MustCompile(`\$\{\{.*?\}\}`)
 
 // Summarize returns the median, fastest and slowest durations of runs.
 func Summarize(runs []github.WorkflowRun) Summary {

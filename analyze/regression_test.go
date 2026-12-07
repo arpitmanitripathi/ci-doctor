@@ -2,6 +2,7 @@ package analyze
 
 import (
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -239,29 +240,34 @@ func TestSummarize(t *testing.T) {
 	}
 }
 
-// withJobs gives run r n jobs that ran (splitting its time) and skipped skipped jobs.
-func withJobs(r github.WorkflowRun, n, skipped int) github.WorkflowRun {
+// withJobs gives run r jobs that ran (each lasting the run's time) and skipped jobs.
+func withJobs(r github.WorkflowRun, ran, skipped []string) github.WorkflowRun {
 	job := r.Jobs[0]
 	r.Jobs = nil
-	for range n {
+	for _, name := range ran {
+		job.Name = name
 		r.Jobs = append(r.Jobs, job)
 	}
-	for range skipped {
-		r.Jobs = append(r.Jobs, github.Job{Name: "skipped", Conclusion: "skipped"})
+	for _, name := range skipped {
+		r.Jobs = append(r.Jobs, github.Job{Name: name, Conclusion: "skipped"})
 	}
 	return r
 }
 
-// Real case from a public repository: a path filter skipped the tests on
+// Real case from a public repository: a path filter skipped the test matrix on
 // docs-only commits. Five such runs in a row made the next full run look like
 // a regression, though CI had only gone back to normal.
 func TestPartialRunsAreIgnored(t *testing.T) {
+	full := []string{"lint", "test (node-22, ubuntu-latest)", "test (node-24, windows-latest)"}
+	// A skipped matrix job appears once, with its name not expanded.
+	testsSkipped := []string{"test (node-${{ matrix.node }}, ${{ matrix.os }})", "report failure"}
+
 	runs := makeRuns(5, 5, 5, 1, 5, 5, 1, 1, 1, 1, 1, 5, 5, 5, 5, 5)
 	for i, r := range runs {
 		if r.Duration() == time.Minute {
-			runs[i] = withJobs(r, 3, 1) // tests skipped
+			runs[i] = withJobs(r, []string{"lint"}, testsSkipped)
 		} else {
-			runs[i] = withJobs(r, 9, 1) // a job skipped in every run, e.g. "on failure"
+			runs[i] = withJobs(r, full, []string{"report failure"}) // skipped in every run
 		}
 	}
 	if reg, found := FindRegression(runs); found {
@@ -272,30 +278,46 @@ func TestPartialRunsAreIgnored(t *testing.T) {
 	}
 }
 
+// Real case from a monorepo: runs do different subsets of jobs, so counting
+// jobs says nothing. The fast run ran as many jobs as usual, but skipped the
+// slow ones most runs ran.
+func TestPartialRunIsFoundByNameNotCount(t *testing.T) {
+	runs := makeRuns(10, 10, 10, 10, 10, 2, 10, 10, 10)
+	for i, r := range runs {
+		if i == 5 {
+			runs[i] = withJobs(r, []string{"docs", "lint", "mobile"}, []string{"server"})
+		} else {
+			runs[i] = withJobs(r, []string{"lint", "server", "web"}, []string{"mobile"})
+		}
+	}
+	if s := Summarize(runs); s.Partial != 1 || s.Min != 10*time.Minute {
+		t.Errorf("Summarize = %+v, want the run that skipped \"server\" left out", s)
+	}
+}
+
 func TestRunsWithChangedJobsAreKept(t *testing.T) {
+	before := []string{"a", "b", "c", "d"}
 	tests := []struct {
-		name      string
-		after     func(github.WorkflowRun) github.WorkflowRun
-		wantFound bool
+		name  string
+		after []string
 	}{
-		// Someone added jobs (e.g. a new OS in the matrix) and CI got slower:
-		// that must still be found.
-		{"jobs added", func(r github.WorkflowRun) github.WorkflowRun { return withJobs(r, 6, 0) }, true},
-		// Fewer jobs but none skipped: they were removed from the workflow, a real change.
-		{"jobs removed", func(r github.WorkflowRun) github.WorkflowRun { return withJobs(r, 2, 0) }, true},
+		// Someone added jobs (e.g. a new OS in the matrix) and CI got slower: that must still be found.
+		{"jobs added", []string{"a", "b", "c", "d", "e", "f"}},
+		// Fewer jobs, none skipped: they were removed from the workflow, a real change.
+		{"jobs removed", []string{"a", "b"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			runs := makeRuns(10, 10, 10, 10, 10, 10, 20, 20, 20, 20, 20, 20, 20, 20)
 			for i := range runs {
 				if i < 6 {
-					runs[i] = withJobs(runs[i], 4, 0)
+					runs[i] = withJobs(runs[i], before, nil)
 				} else {
-					runs[i] = tt.after(runs[i])
+					runs[i] = withJobs(runs[i], tt.after, nil)
 				}
 			}
-			if _, found := FindRegression(runs); found != tt.wantFound {
-				t.Errorf("found = %v, want %v", found, tt.wantFound)
+			if _, found := FindRegression(runs); !found {
+				t.Error("regression not found")
 			}
 			if s := Summarize(runs); s.Partial != 0 {
 				t.Errorf("%d runs left out as partial, want 0", s.Partial)
@@ -304,15 +326,98 @@ func TestRunsWithChangedJobsAreKept(t *testing.T) {
 	}
 }
 
-func TestUsualJobCountPrefersMoreJobsOnATie(t *testing.T) {
-	runs := makeRuns(1, 1, 1, 1)
-	runs[0], runs[1] = withJobs(runs[0], 3, 0), withJobs(runs[1], 3, 0)
-	runs[2], runs[3] = withJobs(runs[2], 9, 0), withJobs(runs[3], 9, 0)
-	if got := usualJobCount(runs); got != 9 {
-		t.Errorf("usualJobCount = %d, want 9", got)
+func TestUsualJobs(t *testing.T) {
+	runs := makeRuns(1, 1, 1)
+	runs[0] = withJobs(runs[0], []string{"test (ubuntu, 22)", "lint"}, nil)
+	runs[1] = withJobs(runs[1], []string{"test (macos, 24)", "lint"}, nil)
+	runs[2] = withJobs(runs[2], []string{"lint"}, []string{"test (${{ matrix.os }}, ${{ matrix.node }})", "deploy"})
+	usual := usualJobs(runs)
+
+	tests := []struct {
+		name string
+		want bool
+	}{
+		{"lint", true},
+		{"test (${{ matrix.os }}, ${{ matrix.node }})", true}, // ran as test (ubuntu, 22) and test (macos, 24)
+		{"deploy", false},                   // never ran
+		{"test (ubuntu, 22)", false},        // ran in 1 of 3 runs
+		{"build (${{ matrix.os }})", false}, // the text around the expression must match
+		{"x${{ a }}", false},
 	}
-	slices.Reverse(runs) // the answer must not depend on the order of runs
-	if got := usualJobCount(runs); got != 9 {
-		t.Errorf("reversed: usualJobCount = %d, want 9", got)
+	for _, tt := range tests {
+		if got := usual(tt.name); got != tt.want {
+			t.Errorf("usual(%q) = %v, want %v", tt.name, got, tt.want)
+		}
+		if got := usual(tt.name); got != tt.want { // second call comes from the cache
+			t.Errorf("cached usual(%q) = %v, want %v", tt.name, got, tt.want)
+		}
+	}
+}
+
+// Real case from a monorepo where no job runs in most runs, so no run counts
+// as partial. The baseline must still only use runs that did the same work.
+func TestBaselineOnlyUsesRunsThatDidTheSameWork(t *testing.T) {
+	jobs := []string{"server", "web", "docs"}
+	// Each push runs only the job of the part it changed. server takes 10m, the others 3m.
+	order := "swdswdswdswdsss"
+	runs := makeRuns(slices.Repeat([]float64{1}, len(order))...)
+	for i, c := range order {
+		ran := jobs[strings.IndexRune("swd", c)]
+		d := 3 * time.Minute
+		if c == 's' {
+			d = 10 * time.Minute
+		}
+		runs[i].Jobs[0].CompletedAt = runs[i].Jobs[0].StartedAt.Add(d)
+		var skipped []string
+		for _, j := range jobs {
+			if j != ran {
+				skipped = append(skipped, j)
+			}
+		}
+		runs[i] = withJobs(runs[i], []string{ran}, skipped)
+	}
+	if s := Summarize(runs); s.Partial != 0 {
+		t.Fatalf("%d runs left out as partial; this test needs none (no job runs in most runs)", s.Partial)
+	}
+	if reg, found := FindRegression(runs); found {
+		t.Errorf("runs that did other work made a false regression: #%d (fast #%d)", reg.Slow.RunNumber, reg.Fast.RunNumber)
+	}
+}
+
+func TestRegressionComparesWithTheLastComparableRun(t *testing.T) {
+	runs := makeRuns(10, 10, 10, 10, 10, 2, 20, 20, 20)
+	for i, r := range runs {
+		if i == 5 {
+			runs[i] = withJobs(r, []string{"lint"}, []string{"test"})
+		} else {
+			runs[i] = withJobs(r, []string{"lint", "test"}, nil)
+		}
+	}
+	reg, found := FindRegression(runs)
+	if !found || reg.Fast.RunNumber != 5 || reg.Slow.RunNumber != 7 {
+		t.Errorf("got fast #%d slow #%d found=%v; want fast #5 (not the partial #6), slow #7",
+			reg.Fast.RunNumber, reg.Slow.RunNumber, found)
+	}
+}
+
+func TestCovers(t *testing.T) {
+	r := makeRuns(1, 1)[0]
+	m := make(jobMatchers)
+	full := withJobs(r, []string{"a", "test (x)"}, nil)
+	tests := []struct {
+		name string
+		b    github.WorkflowRun
+		want bool
+	}{
+		{"same jobs", full, true},
+		{"skipped a job s ran", withJobs(r, []string{"a"}, []string{"test (x)"}), false},
+		{"skipped a matrix s ran", withJobs(r, []string{"a"}, []string{"test (${{ matrix.v }})"}), false},
+		{"skipped a job s did not run", withJobs(r, []string{"a", "test (x)"}, []string{"deploy"}), true},
+		{"missing a job (added later)", withJobs(r, []string{"a"}, nil), true},
+	}
+	for _, tt := range tests {
+		if got := m.covers(tt.b, full); got != tt.want {
+			t.Errorf("%s: covers = %v, want %v", tt.name, got, tt.want)
+		}
 	}
 }

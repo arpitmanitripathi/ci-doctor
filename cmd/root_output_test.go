@@ -144,7 +144,12 @@ func TestWriteText(t *testing.T) {
 			name:    "no regression, partial runs left out",
 			r:       report{Repo: "acme/app", Workflow: "ci.yml", Branch: "main", Runs: 30, Status: statusNoRegression, Median: seconds(time.Minute), PartialRuns: 6},
 			want:    []string{"Durations: median 1m0s", "6 runs left out: they skipped jobs most runs ran", "No regression found"},
-			notWant: []string{"REGRESSION", "WHAT changed"},
+			notWant: []string{"REGRESSION", "WHAT changed", "That is many"},
+		},
+		{
+			name: "many partial runs",
+			r:    report{Repo: "acme/app", Workflow: "ci.yml", Branch: "main", Runs: 30, Status: statusNoRegression, PartialRuns: 11},
+			want: []string{"11 runs left out", "That is many: runs of this workflow often do different work"},
 		},
 		{
 			name:    "no runs",

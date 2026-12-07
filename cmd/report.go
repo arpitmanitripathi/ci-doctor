@@ -144,6 +144,10 @@ func writeText(w io.Writer, r report) {
 	if r.PartialRuns > 0 {
 		fmt.Fprintf(w, "  %d runs left out: they skipped jobs most runs ran (e.g. a path filter), so their times are not comparable.\n",
 			r.PartialRuns)
+		if r.PartialRuns*3 > r.Runs {
+			// E.g. a monorepo where each push runs only the jobs of the packages it changed.
+			fmt.Fprintln(w, "  That is many: runs of this workflow often do different work, so compare durations with care.")
+		}
 	}
 	fmt.Fprintln(w)
 	if r.Status == statusNoRegression {

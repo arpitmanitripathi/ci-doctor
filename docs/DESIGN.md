@@ -102,8 +102,21 @@ Works for any workflow, any language, using only the GitHub API.
    update old runs months later. Re-runs (`run_attempt` > 1) are left out of
    timing analysis, because "re-run failed jobs" keeps the jobs of the first
    attempt, so the span covers both attempts.
-3. **Regression detection.** A run is the regression point when:
-   - its duration is more than **1.3×** the median of the previous 5 runs, **and**
+   **Partial runs** are left out too: runs that skipped a job most runs ran,
+   typically because a path filter skipped the tests on a docs-only commit.
+   They did less work, so their times are not comparable. A skipped matrix job
+   appears once with its name not expanded (`test (${{ matrix.os }})`); each
+   `${{ }}` matches any text, so it is recognized as the matrix that ran
+   elsewhere. The report says how many runs were left out, and warns when it
+   is more than a third.
+3. **Regression detection.** Runs are only compared with runs that did the
+   same work: the baseline of a run is the last 5 earlier runs that skipped
+   none of the jobs it ran (a run that did *more* is fine). Without 5 such runs
+   there is no verdict. This matters in monorepos, where every push runs only
+   the jobs of the parts it changed and no job runs in most runs. Jobs added to
+   the workflow are not "skipped" in older runs, so a slowdown caused by added
+   jobs is still found. A run is the regression point when:
+   - its duration is more than **1.3×** the median of that baseline, **and**
    - it is at least **2 minutes** slower than that median, **and**
    - the **next 2 runs stay slow** (to ignore one-off spikes), **and**
    - CI is **still slow**: the median of the 3 newest runs is slow by the same
@@ -111,8 +124,8 @@ Works for any workflow, any language, using only the GitHub API.
      CI a few slow runs in a row by chance do not count.
 
    If CI got slower more than once, the most recent jump is reported.
-4. **Step diff.** Compare every job and step between the last fast run and the
-   first slow run, sorted by time added. Jobs and steps are matched by name;
+4. **Step diff.** Compare every job and step between the last comparable
+   fast run and the first slow run, sorted by time added. Jobs and steps are matched by name;
    repeated names (two steps called `Run npm ci`) are matched by position (1st
    with 1st, 2nd with 2nd). Skipped jobs and steps count as not run, so a job
    that starts running shows up as new. Jobs can run in parallel, so per-job
@@ -126,6 +139,9 @@ Known limitations:
   *before* the first job is not counted. Waits of later jobs (`needs:` chains,
   large matrices) are. A slowdown made only of a longer first wait is not
   detected.
+- In workflows where every run does different work (monorepos with path
+  filters), there are often too few comparable runs to reach a verdict. That
+  is deliberate: a missed regression is better than a false one.
 
 ### Splitting logs into steps
 
