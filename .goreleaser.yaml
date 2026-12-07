@@ -1,0 +1,45 @@
+# Builds the release when a v* tag is pushed (see .github/workflows/release.yml).
+# Try it locally without publishing anything:
+#   goreleaser release --snapshot --clean
+version: 2
+
+project_name: ci-doctor
+
+builds:
+  - main: .
+    binary: ci-doctor
+    env:
+      - CGO_ENABLED=0 # static binaries: no C library needed, run on any Linux
+    goos: [linux, darwin, windows]
+    goarch: [amd64, arm64]
+    flags:
+      - -trimpath # no build machine paths inside the binary
+    ldflags:
+      # -s -w: leave out debug symbols (smaller). -X: set the version (cmd/version.go).
+      - -s -w -X github.com/arpitmanitripathi/ci-doctor/cmd.version={{.Version}}
+    mod_timestamp: "{{ .CommitTimestamp }}" # same commit, same files
+
+archives:
+  - formats: [tar.gz]
+    format_overrides:
+      - goos: windows
+        formats: [zip]
+    name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    files:
+      - README.md
+      - LICENSE # listed by name: no release without a license
+      - docs/DESIGN.md
+
+checksum:
+  name_template: checksums.txt
+  algorithm: sha256
+
+changelog:
+  sort: asc
+  filters:
+    exclude:
+      - "^docs:"
+      - "^test:"
+
+release:
+  draft: true # check the release on GitHub, then publish it by hand

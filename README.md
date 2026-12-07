@@ -64,8 +64,13 @@ fix was one line: pin the image by digest. Finding it took an afternoon.
 go install github.com/arpitmanitripathi/ci-doctor@latest
 ```
 
-Prebuilt binaries for Linux, macOS and Windows are on the
+Prebuilt binaries for Linux, macOS and Windows (amd64 and arm64) are on the
 [releases page](https://github.com/arpitmanitripathi/ci-doctor/releases).
+Check the download against `checksums.txt` from the same release:
+
+```sh
+sha256sum --ignore-missing -c checksums.txt   # macOS: shasum -a 256 --ignore-missing -c checksums.txt
+```
 
 ## Usage
 

@@ -287,6 +287,28 @@ are fetched, so runs that failed and were never re-run are not counted.
   a partial log could lead to wrong conclusions. Go's `regexp` (RE2) runs in
   linear time, so log parsing is not vulnerable to regex backtracking attacks.
 
+## Releases
+
+Pushing a `v*` tag runs `.github/workflows/release.yml`: vet and race-enabled
+tests, then goreleaser builds static binaries (`CGO_ENABLED=0`) for Linux,
+macOS and Windows on amd64 and arm64, with `checksums.txt` (SHA-256), as a
+draft release that is published by hand after a look.
+
+- **Version.** Release builds set it with
+  `-ldflags "-X …/cmd.version=1.0.0"`. `go install …@v1.0.0` does not go
+  through the release, so `--version` falls back to the module version Go
+  records in every binary (`runtime/debug.ReadBuildInfo`).
+- **No local paths.** `-trimpath` keeps the build machine's paths out of the
+  binary.
+- **Same commit, same files.** File times come from the commit, not the clock.
+- **Supply chain.** Actions and the goreleaser version are pinned by commit
+  SHA / exact version, the same advice ci-doctor gives for base images. The
+  workflow has no permissions by default; the release job gets only
+  `contents: write`. Checkout does not keep git credentials, and the Go build
+  cache is off, so a cache written by another workflow cannot end up in a
+  release.
+- The release fails if `LICENSE` is missing.
+
 ## Architecture
 
 ```

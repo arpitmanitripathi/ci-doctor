@@ -16,8 +16,6 @@ import (
 	"github.com/spf13/cobra"
 )
 
-var version = "dev"
-
 // maxRuns caps --runs. Every run needs its own request for job timings, so a
 // huge number would use up the hourly API limit (5,000 requests).
 const maxRuns = 200
@@ -51,7 +49,7 @@ var rootCmd = &cobra.Command{
 	Use:     "ci-doctor",
 	Short:   "Diagnose slow GitHub Actions CI",
 	Long:    "ci-doctor finds when your CI got slower, where the time went, and why.",
-	Version: version,
+	Version: versionString(),
 	RunE:    run,
 }
 
