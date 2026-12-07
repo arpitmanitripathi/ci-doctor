@@ -167,6 +167,7 @@ func analyzeRuns(ctx context.Context, client *github.Client, repo, workflow, bra
 
 	s := analyze.Summarize(runs)
 	r.Median, r.Fastest, r.Slowest = seconds(s.Median), seconds(s.Min), seconds(s.Max)
+	r.PartialRuns = s.Partial
 
 	reg, found := analyze.FindRegression(runs)
 	if !found {

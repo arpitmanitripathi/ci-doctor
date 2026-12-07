@@ -238,3 +238,81 @@ func TestSummarize(t *testing.T) {
 		t.Errorf("summary of no runs should be zero")
 	}
 }
+
+// withJobs gives run r n jobs that ran (splitting its time) and skipped skipped jobs.
+func withJobs(r github.WorkflowRun, n, skipped int) github.WorkflowRun {
+	job := r.Jobs[0]
+	r.Jobs = nil
+	for range n {
+		r.Jobs = append(r.Jobs, job)
+	}
+	for range skipped {
+		r.Jobs = append(r.Jobs, github.Job{Name: "skipped", Conclusion: "skipped"})
+	}
+	return r
+}
+
+// Real case from a public repository: a path filter skipped the tests on
+// docs-only commits. Five such runs in a row made the next full run look like
+// a regression, though CI had only gone back to normal.
+func TestPartialRunsAreIgnored(t *testing.T) {
+	runs := makeRuns(5, 5, 5, 1, 5, 5, 1, 1, 1, 1, 1, 5, 5, 5, 5, 5)
+	for i, r := range runs {
+		if r.Duration() == time.Minute {
+			runs[i] = withJobs(r, 3, 1) // tests skipped
+		} else {
+			runs[i] = withJobs(r, 9, 1) // a job skipped in every run, e.g. "on failure"
+		}
+	}
+	if reg, found := FindRegression(runs); found {
+		t.Errorf("partial runs caused a false regression: #%d", reg.Slow.RunNumber)
+	}
+	if s := Summarize(runs); s.Partial != 6 || s.Min != 5*time.Minute {
+		t.Errorf("Summarize = %+v, want 6 partial runs left out and fastest 5m", s)
+	}
+}
+
+func TestRunsWithChangedJobsAreKept(t *testing.T) {
+	tests := []struct {
+		name      string
+		after     func(github.WorkflowRun) github.WorkflowRun
+		wantFound bool
+	}{
+		// Someone added jobs (e.g. a new OS in the matrix) and CI got slower:
+		// that must still be found.
+		{"jobs added", func(r github.WorkflowRun) github.WorkflowRun { return withJobs(r, 6, 0) }, true},
+		// Fewer jobs but none skipped: they were removed from the workflow, a real change.
+		{"jobs removed", func(r github.WorkflowRun) github.WorkflowRun { return withJobs(r, 2, 0) }, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			runs := makeRuns(10, 10, 10, 10, 10, 10, 20, 20, 20, 20, 20, 20, 20, 20)
+			for i := range runs {
+				if i < 6 {
+					runs[i] = withJobs(runs[i], 4, 0)
+				} else {
+					runs[i] = tt.after(runs[i])
+				}
+			}
+			if _, found := FindRegression(runs); found != tt.wantFound {
+				t.Errorf("found = %v, want %v", found, tt.wantFound)
+			}
+			if s := Summarize(runs); s.Partial != 0 {
+				t.Errorf("%d runs left out as partial, want 0", s.Partial)
+			}
+		})
+	}
+}
+
+func TestUsualJobCountPrefersMoreJobsOnATie(t *testing.T) {
+	runs := makeRuns(1, 1, 1, 1)
+	runs[0], runs[1] = withJobs(runs[0], 3, 0), withJobs(runs[1], 3, 0)
+	runs[2], runs[3] = withJobs(runs[2], 9, 0), withJobs(runs[3], 9, 0)
+	if got := usualJobCount(runs); got != 9 {
+		t.Errorf("usualJobCount = %d, want 9", got)
+	}
+	slices.Reverse(runs) // the answer must not depend on the order of runs
+	if got := usualJobCount(runs); got != 9 {
+		t.Errorf("reversed: usualJobCount = %d, want 9", got)
+	}
+}

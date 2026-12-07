@@ -35,7 +35,7 @@ func (r Regression) Increase() time.Duration {
 func FindRegression(runs []github.WorkflowRun) (reg Regression, ok bool) {
 	// Work oldest → newest. measured returns a new slice, so sorting it
 	// does not reorder the caller's slice.
-	sorted := measured(runs)
+	sorted, _ := measured(runs)
 	slices.SortFunc(sorted, func(a, b github.WorkflowRun) int {
 		return a.RunStartedAt.Compare(b.RunStartedAt)
 	})
@@ -100,33 +100,76 @@ func allSlow(ds []time.Duration, baseline time.Duration) bool {
 // Summary describes the spread of run durations.
 type Summary struct {
 	Median, Min, Max time.Duration
+	// Partial is how many runs were left out because they skipped jobs most
+	// runs ran (see measured).
+	Partial int
 }
 
-// measured returns the runs whose duration means something:
+// measured returns the runs whose duration means something, and how many runs
+// were left out as partial:
 //   - at least one job ran (runs where every job was skipped would drag the median down);
 //   - first attempt only. "Re-run failed jobs" keeps the passed jobs of attempt 1,
-//     so a re-run spans both attempts, sometimes many hours apart.
-func measured(runs []github.WorkflowRun) []github.WorkflowRun {
-	var out []github.WorkflowRun
+//     so a re-run spans both attempts, sometimes many hours apart;
+//   - not partial: a run that ran fewer jobs than usual because some were
+//     skipped, typically by a path filter ("only docs changed, skip the tests").
+//     It did less work, so it is not comparable. Found on a real repository:
+//     five docs-only runs in a row made the next normal run look like a
+//     regression. Runs with fewer jobs and nothing skipped are kept: jobs were
+//     removed from the workflow, which is a real change. So are runs with more
+//     jobs: added jobs can be the cause of a slowdown.
+func measured(runs []github.WorkflowRun) (kept []github.WorkflowRun, partial int) {
 	for _, r := range runs {
 		if r.RunAttempt <= 1 && r.Duration() > 0 {
-			out = append(out, r)
+			kept = append(kept, r)
 		}
 	}
-	return out
+	usual := usualJobCount(kept)
+	before := len(kept)
+	kept = slices.DeleteFunc(kept, func(r github.WorkflowRun) bool {
+		ran, skipped := jobCounts(r)
+		return ran < usual && skipped > 0
+	})
+	return kept, before - len(kept)
+}
+
+// usualJobCount is the most common number of jobs that ran, the larger one on a tie.
+func usualJobCount(runs []github.WorkflowRun) int {
+	freq := make(map[int]int)
+	usual := 0
+	for _, r := range runs {
+		ran, _ := jobCounts(r)
+		freq[ran]++
+		if freq[ran] > freq[usual] || freq[ran] == freq[usual] && ran > usual {
+			usual = ran
+		}
+	}
+	return usual
+}
+
+// jobCounts returns how many jobs of r ran and how many were skipped.
+func jobCounts(r github.WorkflowRun) (ran, skipped int) {
+	for _, j := range r.Jobs {
+		switch {
+		case j.Ran():
+			ran++
+		case j.Conclusion == "skipped":
+			skipped++
+		}
+	}
+	return ran, skipped
 }
 
 // Summarize returns the median, fastest and slowest durations of runs.
 func Summarize(runs []github.WorkflowRun) Summary {
-	runs = measured(runs)
+	runs, partial := measured(runs)
 	if len(runs) == 0 {
-		return Summary{}
+		return Summary{Partial: partial}
 	}
 	ds := make([]time.Duration, len(runs))
 	for i, r := range runs {
 		ds[i] = r.Duration()
 	}
-	return Summary{Median: Median(ds), Min: slices.Min(ds), Max: slices.Max(ds)}
+	return Summary{Median: Median(ds), Min: slices.Min(ds), Max: slices.Max(ds), Partial: partial}
 }
 
 // Median returns the middle value of ds (the mean of the two middle values if

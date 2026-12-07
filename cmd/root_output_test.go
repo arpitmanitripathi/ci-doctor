@@ -112,7 +112,7 @@ func TestWriteText(t *testing.T) {
 				"    - replace with: FROM rust:1@sha256:abc",
 				"    Fix: Pin the image by digest.",
 			},
-			notWant: []string{"No known cause"},
+			notWant: []string{"No known cause", "left out"},
 		},
 		{
 			name: "no known cause",
@@ -141,9 +141,9 @@ func TestWriteText(t *testing.T) {
 			notWant: []string{"do not add up"},
 		},
 		{
-			name:    "no regression",
-			r:       report{Repo: "acme/app", Workflow: "ci.yml", Branch: "main", Runs: 30, Status: statusNoRegression, Median: seconds(time.Minute)},
-			want:    []string{"Durations: median 1m0s", "No regression found"},
+			name:    "no regression, partial runs left out",
+			r:       report{Repo: "acme/app", Workflow: "ci.yml", Branch: "main", Runs: 30, Status: statusNoRegression, Median: seconds(time.Minute), PartialRuns: 6},
+			want:    []string{"Durations: median 1m0s", "6 runs left out: they skipped jobs most runs ran", "No regression found"},
 			notWant: []string{"REGRESSION", "WHAT changed"},
 		},
 		{

@@ -29,15 +29,18 @@ const (
 )
 
 type report struct {
-	Repo       string            `json:"repo"`
-	Workflow   string            `json:"workflow"`
-	Branch     string            `json:"branch"`
-	Runs       int               `json:"runs"`
-	Status     status            `json:"status"`
-	Median     seconds           `json:"median_seconds"`
-	Fastest    seconds           `json:"fastest_seconds"`
-	Slowest    seconds           `json:"slowest_seconds"`
-	Regression *regressionReport `json:"regression,omitempty"` // nil unless Status is statusRegression
+	Repo     string  `json:"repo"`
+	Workflow string  `json:"workflow"`
+	Branch   string  `json:"branch"`
+	Runs     int     `json:"runs"`
+	Status   status  `json:"status"`
+	Median   seconds `json:"median_seconds"`
+	Fastest  seconds `json:"fastest_seconds"`
+	Slowest  seconds `json:"slowest_seconds"`
+	// PartialRuns were left out: they skipped jobs most runs ran (e.g. a path
+	// filter skipped the tests), so their times are not comparable.
+	PartialRuns int               `json:"partial_runs"`
+	Regression  *regressionReport `json:"regression,omitempty"` // nil unless Status is statusRegression
 }
 
 type regressionReport struct {
@@ -137,7 +140,12 @@ func writeText(w io.Writer, r report) {
 		fmt.Fprintln(w, "No successful runs found on this branch.")
 		return
 	}
-	fmt.Fprintf(w, "Durations: median %s (fastest %s, slowest %s)\n\n", r.Median, r.Fastest, r.Slowest)
+	fmt.Fprintf(w, "Durations: median %s (fastest %s, slowest %s)\n", r.Median, r.Fastest, r.Slowest)
+	if r.PartialRuns > 0 {
+		fmt.Fprintf(w, "  %d runs left out: they skipped jobs most runs ran (e.g. a path filter), so their times are not comparable.\n",
+			r.PartialRuns)
+	}
+	fmt.Fprintln(w)
 	if r.Status == statusNoRegression {
 		fmt.Fprintln(w, "No regression found: run times have not jumped and stayed high.")
 		return
