@@ -250,7 +250,7 @@ are fetched, so runs that failed and were never re-run are not counted.
 - Automatic fixes or opening pull requests
 - AI/LLM inside the tool — analysis is deterministic and rule-based
 - A web UI, server, or stored history
-- Detectors beyond the five above
+- Detectors beyond the ones above
 
 ## Security and privacy
 
