@@ -46,7 +46,7 @@ func FindRegression(runs []github.WorkflowRun) (reg Regression, ok bool) {
 	}
 
 	for i := baselineWindow; i+confirmRuns < len(sorted); i++ {
-		baseline := median(durations[i-baselineWindow : i])
+		baseline := Median(durations[i-baselineWindow : i])
 		if !isSlow(durations[i], baseline) {
 			continue
 		}
@@ -58,7 +58,7 @@ func FindRegression(runs []github.WorkflowRun) (reg Regression, ok bool) {
 			Fast:     sorted[i-1],
 			Slow:     sorted[i],
 			Baseline: baseline,
-			After:    median(durations[i : i+1+confirmRuns]),
+			After:    Median(durations[i : i+1+confirmRuns]),
 		}
 		ok = true
 
@@ -77,7 +77,7 @@ func FindRegression(runs []github.WorkflowRun) (reg Regression, ok bool) {
 	// in a row can happen by chance; they do not stay slow. And a slowdown that
 	// has already recovered is not what the user needs to fix.
 	newest := durations[len(durations)-(confirmRuns+1):]
-	if !isSlow(median(newest), reg.Baseline) {
+	if !isSlow(Median(newest), reg.Baseline) {
 		return Regression{}, false
 	}
 	return reg, true
@@ -126,12 +126,12 @@ func Summarize(runs []github.WorkflowRun) Summary {
 	for i, r := range runs {
 		ds[i] = r.Duration()
 	}
-	return Summary{Median: median(ds), Min: slices.Min(ds), Max: slices.Max(ds)}
+	return Summary{Median: Median(ds), Min: slices.Min(ds), Max: slices.Max(ds)}
 }
 
-// median returns the middle value of ds (the mean of the two middle values if
+// Median returns the middle value of ds (the mean of the two middle values if
 // the count is even). It does not modify ds.
-func median(ds []time.Duration) time.Duration {
+func Median(ds []time.Duration) time.Duration {
 	if len(ds) == 0 {
 		return 0
 	}

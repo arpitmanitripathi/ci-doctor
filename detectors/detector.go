@@ -50,10 +50,10 @@ type Input struct {
 
 // Finding is one explained cause.
 type Finding struct {
-	Detector string   // Name() of the detector that found it
-	Summary  string   // one line: what changed
-	Evidence []string // short facts that back it up
-	Fix      string   // what to do about it
+	Detector string   `json:"detector"` // Name() of the detector that found it
+	Summary  string   `json:"summary"`  // one line: what changed
+	Evidence []string `json:"evidence"` // short facts that back it up
+	Fix      string   `json:"fix"`      // what to do about it
 }
 
 // All returns every detector, in the order their findings are reported.

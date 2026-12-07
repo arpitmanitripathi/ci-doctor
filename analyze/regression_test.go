@@ -219,7 +219,7 @@ func TestMedian(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			in := slices.Clone(tt.in)
-			if got := median(tt.in); got != tt.want {
+			if got := Median(tt.in); got != tt.want {
 				t.Errorf("median = %v, want %v", got, tt.want)
 			}
 			if !slices.Equal(in, tt.in) {

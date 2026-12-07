@@ -468,3 +468,33 @@ func TestStepRan(t *testing.T) {
 		}
 	}
 }
+
+func TestRecentPushRuns(t *testing.T) {
+	fixture, err := os.ReadFile("testdata/runs_page.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	requests := make(chan *http.Request, 1)
+	c := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		requests <- r
+		w.Write(fixture)
+	})
+
+	runs, err := c.RecentPushRuns(context.Background(), "acme/app", "main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := <-requests
+	if want := "/repos/acme/app/actions/runs"; req.URL.Path != want {
+		t.Errorf("path = %q, want %q (all workflows, not one)", req.URL.Path, want)
+	}
+	wantQuery := map[string]string{"branch": "main", "event": "push", "status": "success", "per_page": "100"}
+	for key, want := range wantQuery {
+		if got := req.URL.Query().Get(key); got != want {
+			t.Errorf("query %s = %q, want %q", key, got, want)
+		}
+	}
+	if len(runs) == 0 || runs[0].Path != ".github/workflows/ci.yml" {
+		t.Errorf("runs[0].Path not decoded: %+v", runs)
+	}
+}

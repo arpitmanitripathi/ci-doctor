@@ -72,6 +72,7 @@ type WorkflowRun struct {
 	Conclusion   string    `json:"conclusion"`
 	HeadBranch   string    `json:"head_branch"`
 	HeadSHA      string    `json:"head_sha"` // the commit the run built
+	Path         string    `json:"path"`     // workflow file, e.g. ".github/workflows/ci.yml"
 	CreatedAt    time.Time `json:"created_at"`
 	RunStartedAt time.Time `json:"run_started_at"`
 	UpdatedAt    time.Time `json:"updated_at"`
@@ -252,6 +253,23 @@ func (c *Client) ListRuns(ctx context.Context, repo, workflow string, opts ListR
 		all = all[:opts.Limit]
 	}
 	return all, nil
+}
+
+// RecentPushRuns returns the latest successful runs (up to 100) of every
+// workflow on branch that were started by a push. ci-doctor uses them to guess
+// which workflow is the project's main CI when --workflow is not given.
+func (c *Client) RecentPushRuns(ctx context.Context, repo, branch string) ([]WorkflowRun, error) {
+	q := url.Values{}
+	q.Set("branch", branch)
+	q.Set("event", "push")
+	q.Set("status", "success")
+	q.Set("per_page", strconv.Itoa(maxPerPage))
+
+	var body listRunsResponse
+	if err := c.get(ctx, fmt.Sprintf("/repos/%s/actions/runs?%s", repo, q.Encode()), &body); err != nil {
+		return nil, fmt.Errorf("list recent runs in %s: %w", repo, err)
+	}
+	return body.WorkflowRuns, nil
 }
 
 // get sends a GET request to path and decodes the JSON response into out.

@@ -44,11 +44,40 @@ Everything is auto-detected where possible:
 |----------|------------------------------------------------------------------------|
 | Token    | `GITHUB_TOKEN`, then `GH_TOKEN`, then `gh auth token`                  |
 | Repo     | `git remote get-url origin` of the current directory (github.com only; the URL is never printed, as it can contain a token) |
-| Workflow | the only workflow in the repo, or a list to pick from                  |
+| Workflow | the one that took the most time on recent pushes to the branch (see below); ci-doctor says which it picked and lists others |
 
 Flags override detection: `--repo owner/name`, `--workflow ci.yml`, `--branch`,
 `--runs` (1–200, default 30; each run costs API requests, and the limit is
 5,000 an hour), `--no-registry`, `--json`.
+
+### Picking the workflow
+
+Repositories have many workflows, and most of their runs are not CI: on real
+repositories the most frequent ones are bots (issue triage, labelers) that run
+for seconds. So ci-doctor reads the latest 100 successful **push** runs on the
+branch (one request), skips GitHub's own workflows (`dynamic/...`), and picks
+the workflow with the most total time: number of runs × median run time. The
+run's `updated_at` is only a rough end time (GitHub sometimes touches runs
+months later), and the median ignores those outliers; it is good enough to
+choose, and exact durations are measured afterwards. On cli/cli, uv and
+prettier this picks `go.yml`, `ci.yml` and `prod-test.yml`, not the triage
+workflows that run most often.
+
+### Output
+
+The analysis builds one report, which is then printed as text or, with
+`--json`, as JSON. Both show the same data, so they never disagree. The report
+goes to stdout; progress, warnings and notes go to stderr, so
+`ci-doctor --json | jq` always gets valid JSON.
+
+`status` tells scripts how far the analysis got: `no_runs`,
+`no_regression`, or `regression` (then `regression` holds the two runs, the
+jobs and steps that slowed down, and `findings`). Durations are whole seconds
+(`median_seconds`). When no detector recognizes the cause, `findings` is an
+empty list and the text report says **"No known cause found"** with links to
+the two runs. It never guesses. If the logs could not be read (for example
+they expired), it says the log checks did not run, so "nothing found" is not
+mistaken for "nothing there".
 
 ## How it works
 
@@ -236,7 +265,8 @@ are fetched, so runs that failed and were never re-run are not counted.
 - **Terminal output.** Text from logs and Dockerfiles has control characters
   removed before it is printed, so escape sequences hidden in it cannot change
   what the terminal shows.
-- **Untrusted input.** Logs are read in memory, at most 25 MB per job, and never
+- **Untrusted input.** `--repo` and `--workflow` are checked against the
+  characters GitHub allows before they become part of a request URL. Logs are read in memory, at most 25 MB per job, and never
   written to disk. A log over the limit is skipped rather than cut off, because
   a partial log could lead to wrong conclusions. Go's `regexp` (RE2) runs in
   linear time, so log parsing is not vulnerable to regex backtracking attacks.
@@ -245,19 +275,18 @@ are fetched, so runs that failed and were never re-run are not counted.
 
 ```
 main.go               entry point
-cmd/                  CLI (cobra): flags, auto-detection, wiring
+cmd/                  CLI (cobra): flags, auto-detection, wiring, text and JSON report
 github/               GitHub API client: runs, jobs, steps, logs, files
 analyze/              regression detection, step diff
 detectors/            Detector interface + one file per detector
 registry/             container image digest lookup
-report/               text and JSON output
 testdata/             synthetic fixtures (no real CI data)
 ```
 
 Flow:
 
 ```
-cmd → github client → analyze (regression, step diff) → detectors → report
+cmd → github client → analyze (regression, step diff) → detectors → report (text or JSON)
 ```
 
 Dependencies are kept minimal: the Go standard library plus `cobra` for the CLI.
