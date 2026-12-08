@@ -60,11 +60,18 @@ fix was one line: pin the image by digest. Finding it took an afternoon.
 
 ## Install
 
+You need a GitHub token: `ci-doctor` reads it from `GITHUB_TOKEN` or `GH_TOKEN`,
+or from the [GitHub CLI](https://cli.github.com) if you are logged in with
+`gh auth login`.
+
+With Go 1.27 or newer:
+
 ```sh
 go install github.com/arpitmanitripathi/ci-doctor@latest
 ```
 
-Prebuilt binaries for Linux, macOS and Windows (amd64 and arm64) are on the
+Or download a prebuilt binary for Linux, macOS or Windows (amd64 and arm64,
+no dependencies) from the
 [releases page](https://github.com/arpitmanitripathi/ci-doctor/releases).
 Check the download against `checksums.txt` from the same release:
 
@@ -104,13 +111,37 @@ A token with read-only access is enough: for a fine-grained token, `Actions:
 read` and `Contents: read`. Each analyzed run costs one or two API requests
 (the limit is 5,000 an hour).
 
+### In scripts
+
+The report goes to stdout; progress and warnings go to stderr. The exit code
+is 0 when the analysis finished, whether or not CI got slower, and 1 on any
+error, so check `status` in the JSON to know what was found:
+
+```json
+{
+  "repo": "astral-sh/uv",
+  "workflow": "ci.yml",
+  "branch": "main",
+  "runs": 30,
+  "status": "no_regression",
+  "median_seconds": 1206,
+  "fastest_seconds": 1071,
+  "slowest_seconds": 1815,
+  "partial_runs": 0
+}
+```
+
+With `"status": "regression"`, a `regression` object adds the two runs, the
+jobs and steps that slowed down, and `findings` (an empty list when no known
+cause was found). Durations are whole seconds.
+
 ## What it checks
 
 **When.** Run times are measured from job timings (first job start to last
 job finish), not from the run's `updated_at`, which GitHub sometimes changes
-months later. A run is the start of a regression when it is more than 1.3×
-and at least 2 minutes slower than the median of the 5 runs before it, the next 2 runs stay
-slow, and CI is still slow now. Runs are only compared with runs that did the
+months later. A run is the start of a regression when it is more
+than 1.3× and at least 2 minutes slower than the median of the 5 runs before
+it, the next 2 runs stay slow, and CI is still slow now. Runs are only compared with runs that did the
 same work, so a path filter that skips the tests on docs-only commits does
 not look like a slowdown when the tests run again.
 
@@ -136,23 +167,13 @@ The full design, with the reasoning behind every rule, is in
 
 ## Tested on real projects
 
-Before release, ci-doctor was run against about 70 public repositories (in
-December 2026). It found two bugs in itself, both false regressions:
-
-- **vitejs/vite.** A path filter skips the test matrix when only docs change.
-  Five such runs in a row looked like a fast baseline, and the next normal
-  run looked like a 3m50s regression. Now runs that skipped jobs most runs ran
-  are left out (10 of 60 here), and the report says so.
-- **immich-app/immich.** A monorepo: each push runs only the jobs of the parts
-  it changed, so no job runs in most runs and the first fix did not apply. Now
-  each run is only compared with earlier runs that skipped none of its jobs.
-
-And one case where staying quiet was right: a Docker build in
-**chatwoot/chatwoot** went from 17 to 34 minutes. Same base image, no build
-cache in either run, so no detector fired and the report said "No known
-cause". The only change between the two commits was `Gemfile.lock`, a
-dependency update that made `bundle install` twice as slow. No detector looks
-at that yet.
+Before release, ci-doctor was run against about 70 public repositories,
+including vitejs/vite, immich-app/immich and chatwoot/chatwoot, and every
+verdict was checked by hand against the runs on GitHub. Path filters that
+skip jobs, and monorepos that run different jobs on each push, do not cause
+false alarms. When it cannot name a cause, it says "No known cause found"
+instead of guessing. The cases are described in
+[docs/DESIGN.md](docs/DESIGN.md#validation).
 
 ## Compared with other tools
 
@@ -198,6 +219,20 @@ is slow, ci-doctor tells you why.
 
 Details are in the [security section of the design](docs/DESIGN.md#security-and-privacy).
 
+## Development
+
+```sh
+git clone https://github.com/arpitmanitripathi/ci-doctor
+cd ci-doctor
+go test -race ./...   # no token or network needed: tests use fake servers and synthetic logs
+go build .
+```
+
+The code is organized by question: `analyze/` (when and where), `detectors/`
+(what and why, one file per detector), `github/` and `registry/` (API
+clients), `cmd/` (flags and the report). [docs/DESIGN.md](docs/DESIGN.md)
+explains every rule and why it is there.
+
 ## License
 
-MIT
+MIT, see [LICENSE](LICENSE).

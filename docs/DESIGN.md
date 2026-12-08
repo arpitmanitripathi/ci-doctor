@@ -244,6 +244,39 @@ is not a finding. Re-runs do not make measured durations longer (they are left
 out), but each one means a developer waited for CI twice. Only successful runs
 are fetched, so runs that failed and were never re-run are not counted.
 
+## Validation
+
+Before release, ci-doctor was run against about 70 public repositories (in
+December 2026), and every verdict was checked by hand against the runs, jobs
+and commits on GitHub. It found two bugs in itself, both false regressions,
+which led to the partial-run and like-with-like rules in Layer 1:
+
+- **vitejs/vite.** A path filter skips the test matrix when only docs change.
+  Five such runs in a row looked like a fast baseline, and the next normal
+  run looked like a 3m50s regression. Fix: runs that skipped jobs most runs
+  ran are left out (10 of 60 here), and the report says so.
+- **immich-app/immich.** A monorepo: each push runs only the jobs of the parts
+  it changed, so no job runs in most runs and the first fix did not apply.
+  Fix: each run is only compared with earlier runs that skipped none of its
+  jobs.
+
+Cases where the verdict was right:
+
+- **chatwoot/chatwoot.** A Docker build went from 17 to 34 minutes. Same base
+  image, no build cache in either run, so no detector fired and the report
+  said "No known cause". The only change between the two commits was
+  `Gemfile.lock`, a dependency update that made `bundle install` twice as
+  slow. No detector looks at that yet.
+- **pola-rs/polars.** Run times jumped, but the extra time was spent waiting
+  for runners before the first job; job timings were flat, so there was no
+  regression to report.
+- **biomejs/biome, getsentry/sentry, hashicorp/vault.** Many runs do
+  different work; the report shows the "compare durations with care" note.
+
+No public repository was losing its Docker build cache at the time of
+testing, so the Docker detectors are tested on synthetic logs that recreate
+the origin incident.
+
 ## Non-goals (v1)
 
 - CI systems other than GitHub Actions
